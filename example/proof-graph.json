@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "title": "Quaternion multiplication over the integers",
+  "lean": {
+    "modules": ["QuaternionExample.Specs", "QuaternionExample.Zero", "QuaternionExample.Proofs"]
+  },
+  "claims": [
+    {
+      "id": "left-zero",
+      "title": "Left multiplication by zero",
+      "statement": "QuaternionExample.Statements.LeftZero",
+      "witness": "QuaternionExample.Proofs.left_zero"
+    },
+    {
+      "id": "right-zero",
+      "title": "Right multiplication by zero",
+      "statement": "QuaternionExample.Statements.RightZero",
+      "witness": "QuaternionExample.Proofs.right_zero"
+    },
+    {
+      "id": "zero-products",
+      "title": "Multiplication by zero on either side",
+      "statement": "QuaternionExample.Statements.ZeroProducts",
+      "witness": "QuaternionExample.Proofs.zero_products",
+      "catalogue_ids": ["M000001"],
+      "sources": [{"label": "Open TANUKI quaternion multiplication, specialized to integers"}]
+    },
+    {
+      "id": "associative",
+      "title": "Associativity",
+      "statement": "QuaternionExample.Statements.Associative"
+    },
+    {
+      "id": "reassociate-four",
+      "title": "Reassociation of four factors",
+      "statement": "QuaternionExample.Statements.ReassociateFour",
+      "witness": "QuaternionExample.Proofs.reassociate_four"
+    }
+  ]
+}

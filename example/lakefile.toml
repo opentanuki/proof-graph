@@ -1,0 +1,6 @@
+name = "proof-graph-example"
+defaultTargets = ["QuaternionExample"]
+
+[[lean_lib]]
+name = "QuaternionExample"
+globs = ["QuaternionExample.+"]
