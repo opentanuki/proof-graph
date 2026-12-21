@@ -266,21 +266,25 @@ private def sameSignature (proof spec : ConstantInfo) (expected : Expr) : MetaM 
     let assigned ← levels.mapM instantiateLevelMVars
     return proof.levelParams.all fun name => assigned.contains (.param name)
 
--- Statement text and the declarations its hypotheses mention, unfolding the
--- specification once and then only reducible definitions
+-- Statement text and the declarations that its hypotheses mention, unfolding only reducible definitions
+private def telescopeHypotheses (params : Array Expr) (body : Expr) : MetaM (String × Array Name) :=
+  withReducible <| forallTelescopeReducing body (whnfType := true) fun hyps conclusion => do
+    let binders := params ++ hyps
+    let mut refs : NameSet := {}
+    for binder in binders do
+      let type ← inferType binder
+      if ← isProp type then
+        refs := refs ++ type.getUsedConstantsAsSet
+    let expanded ← mkForallFVars binders conclusion
+    return ((← ppExpr expanded).pretty, refs.toArray)
+
+-- A theorem states its type, and a definition its value applied to its parameters
 private def statementHypotheses (spec : ConstantInfo) : MetaM (String × Array Name) := do
+  if spec matches .thmInfo _ then
+    return ← telescopeHypotheses #[] spec.type
   let some value := spec.value? (allowOpaque := true)
     | throwError "Specification {spec.name} must define a proposition."
-  forallTelescope spec.type fun params _ => do
-    withReducible <| forallTelescopeReducing (value.beta params) (whnfType := true) fun hyps conclusion => do
-      let binders := params ++ hyps
-      let mut refs : NameSet := {}
-      for binder in binders do
-        let type ← inferType binder
-        if ← isProp type then
-          refs := refs ++ type.getUsedConstantsAsSet
-      let expanded ← mkForallFVars binders conclusion
-      return ((← ppExpr expanded).pretty, refs.toArray)
+  forallTelescope spec.type fun params _ => telescopeHypotheses params (value.beta params)
 
 private unsafe def evalDimacsUnsafe (formula : Name) : MetaM String :=
   evalExpr String (mkConst ``String) (mkApp (mkConst ``Std.Sat.CNF.dimacs) (mkConst formula))
@@ -302,21 +306,29 @@ private def formulaDimacs (spec : ConstantInfo) (formula : Name) : MetaM String 
 private def describeNode (origins : Array (Option String)) (modules : Array Name) (node : Node) : MetaM Json := do
   let spec ← getConstInfo node.statement
   let specModule ← checkModule modules spec.name
-  let expected ← expectedType spec
   let (statement, hypothesisRefs) ← statementHypotheses spec
   let propositions ← hypothesisRefs.filterM (isAssumedProposition origins)
   let mut axioms := NameSet.ofList (← collectAxioms spec.name).toList
+  let mut witness := node.witness
   let mut witnessType : Option String := none
   let mut witnessModule : Option Name := none
-  if let some name := node.witness then
-    let proof ← getConstInfo name
-    witnessModule := some (← checkModule modules name)
-    unless (proof.value? (allowOpaque := true)).isSome do
-      throwError "Witness {name} has no compiled proof body."
-    unless ← sameSignature proof spec expected do
-      throwError "Witness {name} has type {proof.type}, expected {expected}."
-    axioms := axioms ++ NameSet.ofList (← collectAxioms name).toList
-    witnessType := some (← ppExpr proof.type).pretty
+  if spec matches .thmInfo _ then
+    if node.witness.isSome || node.formula.isSome then
+      throwError "Statement {spec.name} is a theorem, which is its own witness."
+    witness := some spec.name
+    witnessModule := some specModule
+    witnessType := some statement
+  else
+    let expected ← expectedType spec
+    if let some name := node.witness then
+      let proof ← getConstInfo name
+      witnessModule := some (← checkModule modules name)
+      unless (proof.value? (allowOpaque := true)).isSome do
+        throwError "Witness {name} has no compiled proof body."
+      unless ← sameSignature proof spec expected do
+        throwError "Witness {name} has type {proof.type}, expected {expected}."
+      axioms := axioms ++ NameSet.ofList (← collectAxioms name).toList
+      witnessType := some (← ppExpr proof.type).pretty
   let dimacs ← match node.formula with
     | some formula => some <$> formulaDimacs spec formula
     | none => pure none
@@ -325,7 +337,7 @@ private def describeNode (origins : Array (Option String)) (modules : Array Name
     ("statement", toJson spec.name),
     ("statement_type", toJson statement),
     ("statement_module", toJson specModule),
-    ("witness", toJson node.witness),
+    ("witness", toJson witness),
     ("witness_type", toJson witnessType),
     ("witness_module", toJson witnessModule),
     ("hypothesis_references", toJson hypothesisRefs),
@@ -333,10 +345,34 @@ private def describeNode (origins : Array (Option String)) (modules : Array Name
     ("axioms", toJson axioms.toArray),
     ("dimacs", toJson dimacs)]
 
-private def exportReferences (env : Environment) (data : ExportInput) : MetaM (Array Json) := do
-  let selected := env.allImportedModuleNames.map data.modules.contains
-  let inScope := fun name => (env.getModuleIdxFor? name).any fun index => selected[index.toNat]!
-  let mut pending := data.nodes.filterMap (·.witness)
+-- Theorems written in the source that a witness's proof cites, looking through
+-- the auxiliary declarations generated for the proof itself
+private def citedLemmas (origins : Array (Option String)) (witness : Name) : MetaM (Array Name) := do
+  let env ← getEnv
+  let some value := (← getConstInfo witness).value? (allowOpaque := true) | return #[]
+  let mut pending := value.getUsedConstants
+  let mut seen : NameSet := NameSet.empty.insert witness
+  let mut found : NameSet := {}
+  while let some name := pending.back? do
+    pending := pending.pop
+    if seen.contains name then continue
+    seen := seen.insert name
+    if (← constantOrigin origins name).isSome then continue
+    let owner ← ownerOf name
+    if owner == witness then
+      let info ← getConstInfo name
+      pending := pending ++ info.type.getUsedConstants ++
+        ((info.value? (allowOpaque := true)).map Expr.getUsedConstants).getD #[]
+    else if (env.find? name matches some (.thmInfo _)) && owner == name &&
+        (← findDeclarationRanges? name).isSome then
+      found := found.insert name
+  return found.toArray
+
+-- References from the witnesses through every local declaration they reach
+private def exportReferences (origins : Array (Option String)) (witnesses : Array Name) : MetaM (Array Json) := do
+  let env ← getEnv
+  let inScope := fun name => (env.getModuleIdxFor? name).any fun index => origins[index.toNat]!.isNone
+  let mut pending := witnesses
   let mut seen : NameSet := {}
   let mut records := #[]
   while let some name := pending.back? do
@@ -363,15 +399,18 @@ run_cmd liftTermElabM do
     | throwError "Invalid exporter input."
   let origins ← moduleOrigins data.pinned
   let nodes ← data.nodes.mapM fun node => describeNode origins data.modules node
-  let references ← exportReferences (← getEnv) data
-  let env ← getEnv
-  let lemmas ← (references.filterMap fun record => (record.getObjValAs? Name "name").toOption).filterM fun name => do
-    return (env.find? name matches some (.thmInfo _)) && (← ownerOf name) == name &&
-      (← findDeclarationRanges? name).isSome
-  let constants ← exportConstants origins (data.nodes.map (·.statement) ++ lemmas)
-  let owners := constants.filterMap fun record => (record.getObjValAs? Name "owner").toOption
-  let owners := (NameSet.ofList owners.toList).toArray
-  let owners ← owners.mapM fun name => describeOwner name
+  let witnesses := nodes.filterMap fun record => (record.getObjValAs? Name "witness").toOption
+  let references ← exportReferences origins witnesses
+  let lemmas ← witnesses.mapM fun witness => do
+    return Json.mkObj [("witness", toJson witness), ("lemmas", toJson (← citedLemmas origins witness))]
+  let constants ← exportConstants origins (data.nodes.map (·.statement))
+  let mut owners : NameSet := {}
+  for record in constants do
+    if let .ok owner := record.getObjValAs? Name "owner" then owners := owners.insert owner
+  for record in lemmas do
+    if let .ok names := record.getObjValAs? (Array Name) "lemmas" then
+      for name in names do owners := owners.insert name
+  let ownerRecords ← owners.toArray.mapM fun name => describeOwner name
   let sources ← localSources origins
   let output := Json.mkObj [
     ("lean_version", toJson Lean.versionString),
@@ -379,7 +418,7 @@ run_cmd liftTermElabM do
     ("nodes", toJson nodes),
     ("declarations", toJson references),
     ("constants", toJson constants),
-    ("owners", toJson owners),
+    ("owners", toJson ownerRecords),
     ("lemmas", toJson lemmas),
     ("sources", toJson sources)]
   IO.FS.writeFile (directory / "compiled.json") output.compress

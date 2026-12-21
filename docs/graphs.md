@@ -54,6 +54,19 @@ statement's parameters, with the same universe parameters, so a witness can
 spell the statement out in full, but it cannot add hypotheses or prove only a
 special case.
 
+A theorem can also serve as its own statement, which suits a project whose
+results are stated directly as theorems rather than through separate
+propositions. The statement is then the theorem's type, shown as written in the
+source up to the start of its proof, and the theorem is its own witness, as for
+`zero_commutes` in the quaternion example's
+[proofs](../example/QuaternionExample/Proofs.lean):
+
+```lean
+/-- Multiplying by zero on the left gives the same result as on the right. -/
+public theorem zero_commutes (x : Quaternion) : mul zero x = mul x zero :=
+  (left_zero x).trans (right_zero x).symm
+```
+
 Lean also reports the axioms that each statement and witness depend on, and the
 tool rejects any axiom outside the list `lean.allowed_axioms` in the manifest.
 The default list contains `propext`, `Classical.choice`, and `Quot.sound`, the
@@ -99,9 +112,11 @@ The manifest has the following fields:
 |---|---|
 | `schema_version` | Version of the manifest format, which is `1`. |
 | `title` | Title of the graph. |
-| `lean.modules` | Lean modules to build and read, including every module that defines a statement or witness and every module whose declarations the proof edges and lemma lists should pass through. |
+| `lean.modules` | Lean modules to build and read, including every module that defines a statement or witness. |
 | `lean.project` | Optional path to the Lake project, which is the directory of the manifest when omitted. |
 | `lean.allowed_axioms` | Optional list of the axioms that statements and witnesses may use. |
+| `lean.review_packages` | Optional list of Git dependencies whose declarations are reviewed with the project's own, as described in [Proofs from other sources](#proofs-from-other-sources). |
+| `lean.repository` | Optional `url` and `rev` of the Git repository that holds the project, from which the graph links each declaration to its source. |
 | `nodes` | Statement nodes, at least one. |
 
 Each statement node has the following fields:
@@ -111,7 +126,7 @@ Each statement node has the following fields:
 | `id` | Permanent identifier of the node within the graph, a lowercase slug such as `left-zero`. |
 | `title` | Short name of the statement for display. |
 | `statement` | Fully qualified Lean name of the statement. |
-| `witness` | Fully qualified Lean name of the witness, omitted or `null` for a node without one. |
+| `witness` | Fully qualified Lean name of the witness, omitted for a theorem statement, which is its own witness, and omitted or `null` for a node without one. |
 | `certificate` | SAT certificate behind the statement, as described in [Results certified by SAT solvers](#results-certified-by-sat-solvers), given in place of a witness. |
 | `hypotheses` | Propositions that the statement assumes as ordinary conditions, as described in [Hypotheses and premises](#hypotheses-and-premises). |
 | `sources` | Citations, each with a `label` that names the theorem, equation, or passage, and an optional HTTP or HTTPS `url`. |
@@ -127,14 +142,20 @@ quaternion and pigeonhole graphs.
 
 Open TANUKI keeps the graph of every result in its own repositories, so a proof
 written in another Lean project enters a graph through a project of Open
-TANUKI's own. That project requires the other project as a Lake dependency
-pinned to an exact Git revision, states the result in its own specification
-module against the catalogue's claim, and proves it with a short witness that
-derives the statement from the other project's theorem. The text that
-reviewers read is then always written for the catalogue, while the other
-project's formulation is checked by Lean wherever the witness uses it, and its
-declarations are identified by the pinned revision, as described in [Statement
-fingerprints](#statement-fingerprints).
+TANUKI's own, which requires the other project as a Lake dependency pinned to
+an exact Git revision. The graph's nodes can then name the other project's
+theorems as their statements, or the Open TANUKI project can state a result in
+its own words and prove it from the other project's theorem.
+
+A Git dependency is normally treated as a library, like Mathlib, whose
+declarations are listed by name and identified by the pinned revision, but the
+definitions of a proof under review must be read in full. Listing the
+dependency in `lean.review_packages` makes the build treat its declarations as
+the project's own: they are shown as written and marked for review, they are
+fingerprinted by their content, their source files are hashed into the build
+record, and their propositions are subject to the rules of [Hypotheses and
+premises](#hypotheses-and-premises). The graph links each of these declarations
+to its source at the pinned revision when the dependency is hosted on GitHub.
 
 ## Results certified by SAT solvers
 
@@ -258,43 +279,42 @@ them.
 A solid arrow, called a proof edge, shows that one witness uses another in its
 compiled proof. To find these edges, the tool starts from the declarations that
 a witness's proof refers to and follows the values and types of further
-declarations, staying within the modules listed in the manifest, until it
-reaches the witness of another node. Each edge keeps one shortest chain of
-references in `path`, ordered from the dependent witness back to the
-prerequisite, and the references along every chain are recorded in
-`reference_evidence`.
+declarations, staying within the project's own declarations, until it reaches
+the witness of another node. Each edge keeps one shortest chain of references
+in `path`, ordered from the dependent witness back to the prerequisite, and the
+references along every chain are recorded in `reference_evidence`.
 
-The same search lists the lemmas of each node, which are the theorems written
-in the listed modules that the witness's proof uses before it reaches another
-node's witness. Their statements outline the proof at the level of its steps,
-so that a reader can follow a long proof without reading it, and theorems that
-Lean generates, such as equations for definitions, are left out. The edges and
-lemmas describe the compiled proof rather than the argument of a paper: in the
-quaternion example, the witness of `zero-products` applies a private lemma
-that uses the witnesses of `left-zero` and `right-zero`, so both edges pass
-through that lemma, which is the node's one lemma.
+The lemmas of a node are the theorems written in the project's source that its
+witness's proof cites directly, looking through the auxiliary declarations that
+Lean generates for the proof itself, and they include the witnesses of other
+nodes that the proof cites. Their statements, shown as written up to the start
+of their proofs, outline the proof one level down, so that a reader can see how
+it is assembled without reading it, while the lemmas that these lemmas use are
+left out. Lean has checked every lemma, so none of them needs review. In the
+quaternion example, the witness of `zero-products` cites a private lemma that
+uses the witnesses of `left-zero` and `right-zero`, so that lemma is the node's
+one lemma and both proof edges pass through it.
 
 ## Declarations
 
 The declarations of a graph are the definitions, structures, and theorems that
-its statements and lemmas mention, followed through every declaration they
-mention in turn, as far as the declarations of the project itself reach. Each
-declaration is shown as it was written in the source, including its
-documentation, except that theorems are shown by their signatures alone, so
-that no proof appears in the graph. Declarations that Lean generates, such as
-the fields and constructors of a structure or the equations of a definition by
-pattern matching, are folded into the declaration that produced them, and
-declarations from Lean's own library or a Git dependency are listed by name,
-with a link to their documentation for Lean, Batteries, and Mathlib.
+its statements mention, followed through every declaration they mention in
+turn, as far as the declarations of the project itself reach, so together they
+are everything that must be compared with the sources. For the quaternion
+example's `left-absorbing` node, they are the statement itself, `IsZero`,
+`Quaternion`, `mul`, and `zero`, and for the pigeonhole example's
+`no-injection` node, they are the two statements and the encoding, while the
+`assignment` of pigeons to holes that the proof constructs is left out, since
+no statement mentions it.
 
-A declaration is marked for review when the meaning of some statement depends
-on it, and the declarations marked for review are together everything that
-must be compared with the sources, which for the quaternion example's
-`left-absorbing` node are the statement itself, `IsZero`, `Quaternion`, `mul`,
-and `zero`. The remaining declarations are context: the lemmas and witnesses,
-and the definitions that only their statements mention, such as the
-`assignment` of pigeons to holes that the pigeonhole proof constructs, which
-help a reader follow a proof but need no review.
+Each declaration is shown as it was written in the source, including its
+documentation, with a theorem cut before its proof, and is linked to its source
+file when the graph knows the repository. Declarations that Lean generates,
+such as the fields and constructors of a structure or the equations of a
+definition by pattern matching, are folded into the declaration that produced
+them, and declarations from Lean's own library or a Git dependency that is not
+under review are listed by name, with a link to their documentation for Lean,
+Batteries, and Mathlib.
 
 ## Statement fingerprints
 
@@ -339,8 +359,8 @@ runs.
 A build writes four files: `dependency_graph.json`, the complete graph that the
 website reads, `dependency_graph.dot` and `dependency_graph.svg`, the drawing in
 the format of Graphviz and as an image, and `dependency_graph.html`, a page
-that shows the drawing, every node, and every declaration, and needs no network
-access.
+that shows the drawing, every node, every declaration, and every cited lemma,
+and needs no network access.
 
 In the drawing, arrows point from a prerequisite to the node that depends on
 it, with solid proof edges and dashed premise edges. Proved nodes are green,
@@ -349,9 +369,9 @@ with a dashed outline, and every node that is not proved also shows its status
 in its label. Selecting a node moves to its entry below the drawing, which
 shows the statement as written and as Lean elaborates it, its fingerprint, the
 nodes it rests on, its listed hypotheses, its witness or certificate, axioms,
-catalogue records, and sources, and the declarations to review and lemmas of
-the proof, each linked to its entry in the lists of declarations that follow
-the nodes.
+catalogue records, and sources, and the declarations to review and the lemmas
+that its proof cites, each linked to its entry in the lists of declarations and
+lemmas that follow the nodes.
 
 In the JSON file, each node repeats the fields of the manifest and adds what the
 build found:
@@ -363,8 +383,8 @@ build found:
 | `witness_type` | Type of the compiled witness as Lean prints it. |
 | `statement_sha256` | Fingerprint of the statement. |
 | `statement_declaration` | The declaration that defines the statement. |
-| `review_declarations` | Declarations marked for review that the statement depends on. |
-| `lemmas` | Lemmas that the witness's proof uses. |
+| `review_declarations` | Declarations that the statement depends on, which a review of the node covers. |
+| `lemmas` | Lemmas that the witness's proof cites directly. |
 | `certificate` | Formula and format of a certificate, with the path, hash, and size of the DIMACS file and the path and hash of the proof file. |
 | `axioms` | Axioms that the statement and witness depend on. |
 | `premises` | Nodes whose statements the hypotheses mention. |
@@ -372,10 +392,12 @@ build found:
 | `open_premises`, `certificates` | Open and certified nodes that a node with a witness rests on. |
 
 The `declarations` object gives each declaration under its Lean name, with its
-`display_name`, `kind`, `module`, `line`, `doc`, `signature`, `source`,
-`sha256`, and `review` mark, the local declarations it `uses` and is `used_by`,
-and the `external` declarations it uses from Lean's library and Git
-dependencies. Each edge gives its `source`, `target`, and `kind`, which is
-`proof` or `premise`, and a proof edge also gives its `path`. The `build`
+`display_name`, `kind`, `module`, `line`, source `url`, `doc`, `signature`,
+`source`, and `sha256`, the declarations it `uses` and is `used_by`, and the
+`external` declarations it uses from Lean's library and Git dependencies that
+are not under review. The `lemmas` object gives each cited lemma in the same
+way, without the hash and references. Each edge gives its `source`, `target`,
+and `kind`, which is `proof` or `premise`, and a proof edge also gives its
+`path`. The `build`
 section records how the graph was built, as described in [Checking proof
 graphs](checking.md#the-build-record).

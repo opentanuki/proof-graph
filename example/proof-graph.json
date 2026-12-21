@@ -2,7 +2,11 @@
   "schema_version": 1,
   "title": "Quaternion multiplication over the integers",
   "lean": {
-    "modules": ["QuaternionExample.Specs", "QuaternionExample.Zero", "QuaternionExample.Proofs"]
+    "modules": [
+      "QuaternionExample.Specs",
+      "QuaternionExample.Zero",
+      "QuaternionExample.Proofs"
+    ]
   },
   "nodes": [
     {
@@ -22,14 +26,25 @@
       "title": "Multiplication by zero on either side",
       "statement": "QuaternionExample.Statements.ZeroProducts",
       "witness": "QuaternionExample.Proofs.zero_products",
-      "sources": [{"label": "Open TANUKI map M000001, quaternion multiplication, over the integers"}]
+      "sources": [
+        {
+          "label": "Open TANUKI map M000001, quaternion multiplication, over the integers"
+        }
+      ]
+    },
+    {
+      "id": "zero-commutes",
+      "title": "Zero commutes with every quaternion",
+      "statement": "QuaternionExample.Proofs.zero_commutes"
     },
     {
       "id": "left-absorbing",
       "title": "Zero absorbs products on the left",
       "statement": "QuaternionExample.Statements.LeftAbsorbing",
       "witness": "QuaternionExample.Proofs.left_absorbing",
-      "hypotheses": ["QuaternionExample.IsZero"]
+      "hypotheses": [
+        "QuaternionExample.IsZero"
+      ]
     },
     {
       "id": "associative",

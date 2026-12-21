@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from viewer import render_dot, render_html
 
@@ -117,13 +117,18 @@ def load_manifest(path):
         raise ValueError("schema_version must be 1")
     text_field(config, "title")
     lean = config["lean"]
-    fields(lean, "lean", ("modules",), ("project", "allowed_axioms"))
+    fields(lean, "lean", ("modules",), ("project", "allowed_axioms", "review_packages", "repository"))
     modules = string_list(lean["modules"], "lean.modules")
     if not modules or any(not MODULE_NAME.fullmatch(module) for module in modules):
         raise ValueError("lean.modules must list one or more Lean module names")
     if "project" in lean:
         text_field(lean, "project")
     string_list(lean.get("allowed_axioms", DEFAULT_AXIOMS), "lean.allowed_axioms")
+    string_list(lean.get("review_packages", []), "lean.review_packages")
+    if "repository" in lean:
+        fields(lean["repository"], "lean.repository", ("url", "rev"))
+        text_field(lean["repository"], "url")
+        text_field(lean["repository"], "rev")
 
     nodes = config["nodes"]
     if not isinstance(nodes, list) or not nodes:
@@ -158,26 +163,43 @@ def select_exporter(version):
     return ROOT / "lean" / table[version]
 
 
-def lake_packages(project):
-    """Read the dependency pins and the directories of Git packages."""
+def lake_packages(project, review):
+    """Read the dependency pins, separating Git packages under review from pinned ones."""
     path = project / "lake-manifest.json"
     if not path.is_file():
-        return None, [], {}
+        if review:
+            raise ValueError("lean.review_packages needs a lake-manifest.json")
+        return None, [], {}, {}
     raw = path.read_bytes()
     manifest = json.loads(raw)
     directory = project / manifest.get("packagesDir", ".lake/packages")
-    packages, pinned = [], {}
+    packages, pinned, reviewed = [], {}, {}
     for package in manifest.get("packages", []):
         name = package["name"]
         if package.get("type") == "git":
-            packages.append(dict(name=name, type="git", url=package.get("url"), rev=package["rev"]))
-            pinned[f"package:{name}"] = (package["rev"], (directory / name).resolve())
+            entry = dict(name=name, type="git", url=package.get("url"), rev=package["rev"])
+            if name in review:
+                entry["review"] = True
+                reviewed[name] = (package.get("url"), package["rev"], (directory / name).resolve())
+            else:
+                pinned[f"package:{name}"] = (package["rev"], (directory / name).resolve())
+            packages.append(entry)
         else:
             packages.append(dict(name=name, type=package.get("type"), dir=package.get("dir")))
-    return sha256(raw), sorted(packages, key=lambda package: package["name"]), pinned
+    unknown = sorted(set(review) - reviewed.keys())
+    if unknown:
+        raise ValueError(f"lean.review_packages names {', '.join(unknown)}, "
+                         "which lake-manifest.json does not list as Git dependencies")
+    return sha256(raw), sorted(packages, key=lambda package: package["name"]), pinned, reviewed
 
 
-def compile_lean(config, project, lake, exporter, pinned):
+def lake_environment(project, lake):
+    """Return the environment in which Lake runs Lean for the project."""
+    output = subprocess.run([lake, "env", "env", "-0"], cwd=project, check=True, stdout=subprocess.PIPE).stdout
+    return dict(item.split("=", 1) for item in output.decode("utf-8").split("\0") if "=" in item)
+
+
+def compile_lean(config, project, lake, exporter, pinned, prebuilt=None):
     modules = config["lean"]["modules"]
     nodes = [dict(id=node["id"], statement=node["statement"], witness=node.get("witness"),
                   formula=node.get("certificate", {}).get("formula")) for node in config["nodes"]]
@@ -190,8 +212,15 @@ def compile_lean(config, project, lake, exporter, pinned):
         export.write_text(lean_source.replace("-- PROJECT_IMPORTS", imports), encoding="utf-8")
         (directory / "input.json").write_text(json.dumps(dict(modules=modules, nodes=nodes, pinned=pins)),
                                               encoding="utf-8")
-        env = dict(os.environ, PROOF_GRAPH_EXPORT_DIR=str(directory))
-        subprocess.run([lake, "env", "lean", str(export)], cwd=project, env=env, check=True)
+        if prebuilt is None:
+            env = dict(os.environ, PROOF_GRAPH_EXPORT_DIR=str(directory))
+            subprocess.run([lake, "env", "lean", str(export)], cwd=project, env=env, check=True)
+        else:
+            # compiled modules in the prebuilt directory take precedence over Lake's build
+            env = lake_environment(project, lake)
+            env["LEAN_PATH"] = os.pathsep.join(filter(None, [str(prebuilt), env.get("LEAN_PATH")]))
+            env["PROOF_GRAPH_EXPORT_DIR"] = str(directory)
+            subprocess.run(["lean", str(export)], cwd=project, env=env, check=True)
         return json.loads((directory / "compiled.json").read_text(encoding="utf-8"))
 
 
@@ -339,12 +368,81 @@ def source_text(info, paths, cache):
     return "".join([lines[0][location["column"]:], *lines[1:-1], lines[-1][:location["end_column"]]])
 
 
-def declaration_entries(compiled, hashes, statements):
-    """Group local declarations by the source declaration that produced them.
+def theorem_statement(text):
+    """Cut the proof from the source of a theorem, leaving its documentation and statement."""
+    depth, index = 0, 0
+    openers, closers = "([{⟨⦃", ")]}⟩⦄"
+    while index < len(text):
+        if text.startswith("--", index):
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end
+            continue
+        if text.startswith("/-", index):
+            nesting, index = 1, index + 2
+            while index < len(text) and nesting:
+                if text.startswith("/-", index):
+                    nesting, index = nesting + 1, index + 2
+                elif text.startswith("-/", index):
+                    nesting, index = nesting - 1, index + 2
+                else:
+                    index += 1
+            continue
+        char = text[index]
+        if char == '"':
+            index += 1
+            while index < len(text) and text[index] != '"':
+                index += 2 if text[index] == "\\" else 1
+        elif char in openers:
+            depth += 1
+        elif char in closers:
+            depth -= 1
+        elif depth == 0 and text.startswith(":=", index):
+            return text[:index].rstrip()
+        elif depth == 0 and char == "|" and text[:index].rstrip(" \t").endswith("\n"):
+            return text[:index].rstrip()
+        index += 1
+    return None
 
-    Theorems are shown by their signatures alone, and every other declaration
-    by its source text. An entry is marked for review when some statement of
-    the graph depends on it, as opposed to appearing only in lemma statements.
+
+def source_links(compiled, project, repository, reviewed):
+    """Map each local module to a link to its source file at a pinned revision."""
+    roots = [(directory, url, rev) for url, rev, directory in reviewed.values()]
+    if repository:
+        roots.append((project, repository["url"], repository["rev"]))
+    links = {}
+    for record in compiled["sources"]:
+        path = Path(record["path"]).resolve()
+        for directory, url, rev in roots:
+            if path.is_relative_to(directory):
+                match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([^/]+/[^/]+?)(?:\.git)?/?", url or "")
+                if match:
+                    links[record["module"]] = (f"https://github.com/{match[1]}/blob/{rev}/"
+                                               f"{quote(path.relative_to(directory).as_posix())}")
+                break
+    return links
+
+
+def check_repository(project, repository, compiled, reviewed):
+    """Require the project's own sources to match their content at the stated revision."""
+    packages = [directory for _, _, directory in reviewed.values()]
+    paths = [Path(record["path"]).resolve() for record in compiled["sources"]]
+    paths = [str(path.relative_to(project)) for path in paths
+             if path.is_relative_to(project) and not any(path.is_relative_to(d) for d in packages)
+             and ".lake" not in path.relative_to(project).parts]
+    if not paths:
+        return
+    git = ["git", "-C", str(project)]
+    tracked = subprocess.run([*git, "ls-files", "--error-unmatch", "--", *paths], capture_output=True)
+    changed = subprocess.run([*git, "diff", "--quiet", repository["rev"], "--", *paths], capture_output=True)
+    if tracked.returncode or changed.returncode:
+        raise ValueError(f"The sources of {project} differ from revision {repository['rev']} of lean.repository")
+
+
+def declaration_entries(compiled, hashes, statements, links):
+    """Group the declarations that the statements depend on by the source declaration that produced them.
+
+    Each entry gives the source of its declaration, cut before the proof for a
+    theorem, with a link to the source file when one is known.
     """
     owners = {record["name"]: record for record in compiled["owners"]}
     local = {record["name"]: record for record in compiled["constants"] if "content" in record}
@@ -353,31 +451,34 @@ def declaration_entries(compiled, hashes, statements):
     members = defaultdict(list)
     for name, record in local.items():
         members[record["owner"]].append(name)
+    cache = {}
 
-    reviewed, pending = set(), [name for name in statements if name in local]
-    while pending:
-        name = pending.pop()
-        if name not in reviewed:
-            reviewed.add(name)
-            pending.extend(ref for ref in local[name]["references"] if ref in local)
-
-    cache, entries = {}, {}
-    for owner, names in sorted(members.items()):
+    def describe(owner):
         info = owners[owner]
-        refs = {ref for name in names for ref in local[name]["references"]}
-        text = None if info["kind"] == "theorem" else source_text(info, paths, cache)
-        entries[owner] = {
+        text = source_text(info, paths, cache)
+        if text is not None and info["kind"] == "theorem":
+            text = theorem_statement(text)
+        line = info["range"]["line"] if info["range"] else None
+        link = links.get(info["module"])
+        return {
             "name": owner,
             "display_name": info["display_name"],
             "private": info["private"],
             "kind": info["kind"],
             "module": info["module"],
-            "line": info["range"]["line"] if info["range"] else None,
+            "line": line,
+            "url": f"{link}#L{line}" if link and line else link,
             "doc": info["doc"],
             "signature": info["signature"],
             "source": text,
+        }
+
+    entries = {}
+    for owner, names in sorted(members.items()):
+        refs = {ref for name in names for ref in local[name]["references"]}
+        entries[owner] = {
+            **describe(owner),
             "sha256": hashes[owner] if owner in hashes else sha256(canonical(sorted(hashes[n] for n in names))),
-            "review": any(name in reviewed for name in names),
             "uses": sorted({local[ref]["owner"] for ref in refs if ref in local} - {owner}),
             "external": [{"name": ref, "origin": pinned[ref]}
                          for ref in sorted(ref for ref in refs if ref in pinned and not INTERNAL_NAME.search(ref))],
@@ -388,15 +489,17 @@ def declaration_entries(compiled, hashes, statements):
             used_by[use].add(owner)
     for owner, entry in entries.items():
         entry["used_by"] = sorted(used_by[owner])
-    return entries, {name: record["owner"] for name, record in local.items()}
+    cited = {name for record in compiled["lemmas"] for name in record["lemmas"]}
+    lemmas = {name: describe(name) for name in sorted(cited)}
+    return entries, lemmas, {name: record["owner"] for name, record in local.items()}
 
 
-def build_record(config, manifest_hash, compiled, project, exporter, toolchain, packages):
+def build_record(config, manifest_hash, compiled, project, exporter, toolchain, packages, prebuilt):
     lakefiles = {path.name: sha256(path.read_bytes())
                  for path in (project / "lakefile.lean", project / "lakefile.toml") if path.is_file()}
     sources = {record["module"]: sha256(Path(record["path"]).read_bytes()) for record in compiled["sources"]}
-    manifest_hash_lake, package_list, _ = packages
-    return {
+    manifest_hash_lake, package_list = packages[:2]
+    record = {
         "lean_version": compiled["lean_version"],
         "lean_githash": compiled["lean_githash"],
         "toolchain": toolchain,
@@ -408,7 +511,11 @@ def build_record(config, manifest_hash, compiled, project, exporter, toolchain, 
         "sources": dict(sorted(sources.items())),
         "modules": config["lean"]["modules"],
         "allowed_axioms": sorted(set(config["lean"].get("allowed_axioms", DEFAULT_AXIOMS)) - {"sorryAx"}),
+        "prebuilt": prebuilt,
     }
+    if "repository" in config["lean"]:
+        record["repository"] = config["lean"]["repository"]
+    return record
 
 
 def neighbors(references, name):
@@ -439,23 +546,6 @@ def proof_edges(nodes, references):
                 continue
             queue.extend((neighbor, name) for neighbor in neighbors(references, name) if neighbor not in parents)
     return edges, {name: references[name] for name in sorted(evidence)}
-
-
-def proof_lemmas(witness, witnesses, references, lemmas):
-    """Return the lemmas that a witness's proof uses before reaching another witness."""
-    seen, found = {witness}, set()
-    queue = deque(references[witness]["value_references"])
-    while queue:
-        name = queue.popleft()
-        if name in seen:
-            continue
-        seen.add(name)
-        if name in witnesses:
-            continue
-        if name in lemmas:
-            found.add(name)
-        queue.extend(neighbors(references, name))
-    return sorted(found)
 
 
 def rests_on(nodes):
@@ -505,22 +595,24 @@ def check_hypotheses(node, record, statements):
         raise ValueError(f"{node['id']} lists hypotheses {', '.join(unused)} that its statement does not assume")
 
 
-def make_graph(config, compiled, build, pins, base):
+def make_graph(config, compiled, build, pins, base, links):
     allowed = set(build["allowed_axioms"])
     metadata = {record["id"]: record for record in compiled["nodes"]}
     statements = {record["statement"]: record["id"] for record in metadata.values()}
     if len(statements) != len(metadata):
         raise ValueError("Each statement node must name a different compiled statement")
-    witnesses = {record["witness"] for record in metadata.values() if record["witness"]}
+    witnesses = [record["witness"] for record in metadata.values() if record["witness"]]
+    if len(witnesses) != len(set(witnesses)):
+        raise ValueError("Each witness must belong to one statement node")
     hashes = fingerprints(compiled["constants"], pins)
-    entries, owner_of = declaration_entries(compiled, hashes, statements)
+    entries, lemmas, owner_of = declaration_entries(compiled, hashes, statements, links)
+    cited = {record["witness"]: record["lemmas"] for record in compiled["lemmas"]}
     references = {
         record["name"]: {
             kind: sorted(set(record[kind])) for kind in ("value_references", "type_references")
         }
         for record in compiled["declarations"]
     }
-    lemma_names = set(compiled["lemmas"]) - witnesses
 
     def reachable(start):
         found, pending = set(), [start]
@@ -545,7 +637,7 @@ def make_graph(config, compiled, build, pins, base):
                            if name in statements} - {node_id})
         premise_edges.extend(dict(source=premise, target=node_id, kind="premise") for premise in premises)
         statement_entry = owner_of.get(record["statement"])
-        node = {
+        nodes.append({
             "id": node_id,
             "title": spec["title"],
             "statement": record["statement"],
@@ -553,21 +645,18 @@ def make_graph(config, compiled, build, pins, base):
             "statement_module": record["statement_module"],
             "statement_sha256": hashes[record["statement"]],
             "statement_declaration": statement_entry,
-            "review_declarations": sorted(name for name in reachable(statement_entry) if entries[name]["review"])
-            if statement_entry else [],
+            "review_declarations": sorted(reachable(statement_entry)) if statement_entry else [],
             "witness": record["witness"],
             "witness_type": record["witness_type"],
             "witness_module": record["witness_module"],
             "certificate": check_certificate(spec, record, base) if "certificate" in spec else None,
-            "lemmas": proof_lemmas(record["witness"], witnesses, references, lemma_names)
-            if record["witness"] else [],
+            "lemmas": sorted(cited.get(record["witness"], [])),
             "axioms": axioms,
             "premises": premises,
             "hypotheses": sorted(spec.get("hypotheses", [])),
             "sources": spec.get("sources", []),
             "catalogue": spec.get("catalogue", []),
-        }
-        nodes.append(node)
+        })
 
     resting = rests_on(nodes)
     for node in nodes:
@@ -589,6 +678,7 @@ def make_graph(config, compiled, build, pins, base):
         "edges": sorted(edges + premise_edges, key=lambda edge: (edge["source"], edge["target"], edge["kind"])),
         "reference_evidence": evidence,
         "declarations": entries,
+        "lemmas": lemmas,
     }
 
 
@@ -626,22 +716,31 @@ def save(output, files, check):
             (staging / name).replace(output / name)
 
 
-def build_graph(manifest, lake="lake"):
-    """Compile the project that a manifest describes and return its graph."""
+def build_graph(manifest, lake="lake", prebuilt=None):
+    """Compile the project that a manifest describes, or read its prebuilt modules, and return its graph."""
     config, manifest_hash = load_manifest(manifest)
     project = (manifest.parent / config["lean"].get("project", ".")).resolve()
     toolchain, version = toolchain_version(project)
     exporter = select_exporter(version)
-    subprocess.run([lake, "build", *[f"+{module}" for module in config["lean"]["modules"]]], cwd=project, check=True)
-    packages = lake_packages(project)
-    pinned = packages[2]
-    compiled = compile_lean(config, project, lake, exporter, pinned)
+    if prebuilt is None:
+        subprocess.run([lake, "build", *[f"+{module}" for module in config["lean"]["modules"]]],
+                       cwd=project, check=True)
+    elif not prebuilt.is_dir():
+        raise ValueError(f"The prebuilt directory {prebuilt} does not exist")
+    packages = lake_packages(project, config["lean"].get("review_packages", []))
+    pinned, reviewed = packages[2], packages[3]
+    compiled = compile_lean(config, project, lake, exporter, pinned, prebuilt)
     if compiled["lean_version"] != version:
         raise ValueError(f"lean-toolchain pins Lean {version}, but Lake ran Lean {compiled['lean_version']}")
+    repository = config["lean"].get("repository")
+    if repository:
+        check_repository(project, repository, compiled, reviewed)
     pins = {origin: rev for origin, (rev, _) in pinned.items()}
     pins["lean"] = compiled["lean_githash"]
-    build = build_record(config, manifest_hash, compiled, project, exporter, toolchain, packages)
-    return make_graph(config, compiled, build, pins, manifest.parent)
+    build = build_record(config, manifest_hash, compiled, project, exporter, toolchain, packages,
+                         prebuilt is not None)
+    links = source_links(compiled, project, repository, reviewed)
+    return make_graph(config, compiled, build, pins, manifest.parent, links)
 
 
 def main():
@@ -650,10 +749,13 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("build/proof-graph"), help="artifact directory")
     parser.add_argument("--check", action="store_true", help="replay the build and compare existing artifacts")
     parser.add_argument("--lake", default="lake", help="Lake executable, if unavailable on PATH")
+    parser.add_argument("--prebuilt", type=Path,
+                        help="directory of compiled project modules to read instead of building with Lake")
     args = parser.parse_args()
     try:
         lake = str(Path(args.lake).resolve()) if os.path.dirname(args.lake) else args.lake
-        graph = build_graph(args.manifest.resolve(), lake)
+        prebuilt = args.prebuilt.resolve() if args.prebuilt else None
+        graph = build_graph(args.manifest.resolve(), lake, prebuilt)
         save(args.output, artifacts(graph), args.check)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"proof-graph: {error}\n")

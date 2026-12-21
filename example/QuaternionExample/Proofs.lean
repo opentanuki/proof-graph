@@ -16,6 +16,10 @@ public theorem left_absorbing : Statements.LeftAbsorbing := by
   rw [show x = zero from zero_x]
   exact left_zero y
 
+/-- Multiplying by zero on the left gives the same result as on the right. -/
+public theorem zero_commutes (x : Quaternion) : mul zero x = mul x zero :=
+  (left_zero x).trans (right_zero x).symm
+
 public theorem reassociate_four : Statements.ReassociateFour := by
   intro assoc w x y z
   exact (assoc (mul w x) y z).trans (assoc w x (mul y z))

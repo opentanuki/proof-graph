@@ -57,6 +57,15 @@ def declaration_link(entries, name):
     return f'<a href="#{anchor(name)}"><code>{escape(entries[name]["display_name"])}</code></a>'
 
 
+def source_location(entry):
+    location = escape(entry["module"] or "")
+    if entry["line"]:
+        location += f", line {entry['line']}"
+    if entry["url"]:
+        location = f'<a href="{escape(entry["url"])}">{location}</a>'
+    return f"<p><small>{location}</small></p>"
+
+
 def node_links(titles, ids):
     return ", ".join(f'<a href="#node-{node_id}">{titles[node_id]}</a>' for node_id in ids)
 
@@ -80,7 +89,7 @@ def render_certificate(certificate):
     return parts
 
 
-def render_node(node, incoming, titles, entries):
+def render_node(node, incoming, titles, entries, lemmas):
     node_id = node["id"]
     status = node["status"]
     parts = [
@@ -126,8 +135,8 @@ def render_node(node, incoming, titles, entries):
         parts.append(f'<details><summary>Declarations to review ({len(node["review_declarations"])})</summary>'
                      f'{link_list(entries, node["review_declarations"])}</details>')
     if node["lemmas"]:
-        parts.append(f'<details><summary>Lemmas in the proof ({len(node["lemmas"])})</summary>'
-                     f'{link_list(entries, node["lemmas"])}</details>')
+        parts.append(f'<details><summary>Lemmas cited in the proof ({len(node["lemmas"])})</summary>'
+                     f'{link_list(lemmas, node["lemmas"])}</details>')
     if incoming:
         parts.append("<h4>Dependencies</h4><ul>")
         for edge in incoming:
@@ -153,15 +162,24 @@ def render_external(external):
     return f'<details><summary>Library declarations used ({len(external)})</summary><ul class="names">{"".join(items)}</ul></details>'
 
 
+def render_lemma(entry):
+    kind = "theorem (private)" if entry["private"] else "theorem"
+    text = entry["source"] or entry["signature"]
+    return "\n".join([
+        f'<article id="{anchor(entry["name"])}" class="declaration">',
+        f'<header><h3><code>{escape(entry["display_name"])}</code></h3><span class="kind">{kind}</span></header>',
+        source_location(entry),
+        f'<pre>{escape(text)}</pre>',
+        "</article>",
+    ])
+
+
 def render_declaration(entry, entries):
-    location = escape(entry["module"] or "")
-    if entry["line"]:
-        location += f", line {entry['line']}"
     kind = escape(entry["kind"]) + (" (private)" if entry["private"] else "")
     parts = [
         f'<article id="{anchor(entry["name"])}" class="declaration">',
         f'<header><h3><code>{escape(entry["display_name"])}</code></h3><span class="kind">{kind}</span></header>',
-        f'<p><small>{location}</small></p>',
+        source_location(entry),
     ]
     if entry["source"]:
         parts.append(f'<pre>{escape(entry["source"])}</pre>')
@@ -183,13 +201,18 @@ def render_declaration(entry, entries):
 def render_html(graph, svg):
     titles = {node["id"]: escape(node["title"]) for node in graph["nodes"]}
     entries = graph["declarations"]
+    lemmas = graph["lemmas"]
     incoming = defaultdict(list)
     for edge in graph["edges"]:
         incoming[edge["target"]].append(edge)
-    statements = "\n".join(render_node(node, incoming[node["id"]], titles, entries) for node in graph["nodes"])
-    order = sorted(entries.values(), key=lambda entry: (entry["module"] or "", entry["line"] or 0, entry["name"]))
-    reviewed = "\n".join(render_declaration(entry, entries) for entry in order if entry["review"])
-    context = "\n".join(render_declaration(entry, entries) for entry in order if not entry["review"])
+    statements = "\n".join(render_node(node, incoming[node["id"]], titles, entries, lemmas)
+                           for node in graph["nodes"])
+
+    def ordered(items):
+        return sorted(items.values(), key=lambda entry: (entry["module"] or "", entry["line"] or 0, entry["name"]))
+
+    reviewed = "\n".join(render_declaration(entry, entries) for entry in ordered(entries))
+    cited = "\n".join(render_lemma(entry) for entry in ordered(lemmas))
     title = escape(graph["title"])
     lean_version = escape(graph["build"]["lean_version"])
     styles = Path(__file__).with_name("viewer.css").read_text(encoding="utf-8")
@@ -210,7 +233,7 @@ def render_html(graph, svg):
       <nav aria-label="Sections and exports">
         <a href="#nodes">Statement nodes</a>
         <a href="#review">Declarations to review</a>
-        <a href="#context">Lemmas and context</a>
+        <a href="#lemmas">Cited lemmas</a>
         <a href="dependency_graph.json">JSON</a>
         <a href="dependency_graph.svg">SVG</a>
       </nav>
@@ -229,10 +252,10 @@ def render_html(graph, svg):
       <p>These declarations determine what the statements mean, so together they are everything that must be compared with the sources.</p>
       {reviewed}
     </section>
-    <section aria-labelledby="context">
-      <h2 id="context">Lemmas and context</h2>
-      <p>These are the statements of lemmas used in the proofs and the declarations they mention, shown to make the proofs readable at a high level.</p>
-      {context}
+    <section aria-labelledby="lemmas">
+      <h2 id="lemmas">Cited lemmas</h2>
+      <p>These are the statements of the lemmas that the proofs cite directly, shown to outline each proof. Lean has checked them, so they need no review.</p>
+      {cited}
     </section>
   </main>
 </body>

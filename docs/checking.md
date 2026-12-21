@@ -30,6 +30,16 @@ is not on the search path. A build that fails a check prints one line starting
 with `proof-graph:` that names the problem, exits with a nonzero status, and
 leaves any earlier graph in the output directory unchanged.
 
+A large project can take hours to compile, so `--prebuilt` names a directory of
+modules that an earlier build of the same sources compiled, such as the output
+of a project's own replay script. The tool then skips the build and reads these
+modules ahead of any that Lake has compiled, taking the rest of its
+environment, including the compiled dependencies, from Lake, and the build
+record marks the graph as built from prebuilt modules. Lean checks the proofs
+when it compiles the modules, so a graph built from prebuilt modules shows what
+that earlier build checked, and the source hashes in the build record identify
+the sources that the modules must have been compiled from.
+
 ## What a build checks
 
 Beyond the form of the manifest, a build checks that the project and the
@@ -56,6 +66,11 @@ manifest agree with each other:
   DIMACS file contains exactly the clauses of that formula in the same order.
 - **Catalogue links.** Every linked record has the form of a catalogue
   identifier.
+- **Repository.** When the manifest gives `lean.repository`, the project's own
+  source files are tracked by Git and identical to their content at the stated
+  revision, so that every source link shows the code that was read.
+- **Review packages.** Every package in `lean.review_packages` is a Git
+  dependency in `lake-manifest.json`.
 
 ## The build record
 
@@ -70,10 +85,12 @@ so that a reader can tell whether two graphs were built from the same inputs:
 | `manifest_sha256` | SHA-256 hash of the manifest. |
 | `lakefiles` | SHA-256 hash of the project's Lake configuration, keyed by file name. |
 | `lake_manifest_sha256` | SHA-256 hash of `lake-manifest.json`, which pins the dependencies, or `null` when the project has no such file. |
-| `packages` | Each dependency in `lake-manifest.json`, with the URL and revision of a Git dependency and the directory of a path dependency. |
+| `packages` | Each dependency in `lake-manifest.json`, with the URL and revision of a Git dependency, marked with `review` when it is under review, and the directory of a path dependency. |
 | `sources` | SHA-256 hash of the source file of every local module that the listed modules import, keyed by module name. |
 | `modules` | The modules listed in the manifest. |
 | `allowed_axioms` | The axioms that statements and witnesses may use. |
+| `prebuilt` | Whether the graph was built from prebuilt modules. |
+| `repository` | The repository of the project, when the manifest gives one. |
 
 The record identifies the project's own code by the hashes of its source files
 rather than by a Git commit, because a graph is often stored in the repository
@@ -136,9 +153,12 @@ scheme without running Lean. The remaining tests build copies of the example
 project and check that changing a definition changes the fingerprints of the
 statements that depend on it while editing a comment does not, that a negated
 statement has no premise, that an unlisted assumed proposition is rejected,
-that declarations are shown as written and lemmas by their signatures, that a
-DIMACS file differing from its formula is rejected, and that the quaternion
-graph builds with every listed Lean release that is installed. The pigeonhole
+that declarations are shown as written and lemmas cut before their proofs, that
+a theorem serves as its own statement, that prebuilt modules give the same
+graph, that source links require the stated revision, that a review package's
+definitions are shown for review, that a DIMACS file differing from its formula
+is rejected, and that the quaternion graph builds with every listed Lean
+release that is installed. The pigeonhole
 graph is built only with the example project's own release, since its encoding
 uses a form of `Std.Sat.CNF` that earlier releases lack. These tests are
 skipped when Lake or Graphviz is not available.
