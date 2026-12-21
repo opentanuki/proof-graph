@@ -4,7 +4,7 @@
   "lean": {
     "modules": ["QuaternionExample.Specs", "QuaternionExample.Zero", "QuaternionExample.Proofs"]
   },
-  "claims": [
+  "nodes": [
     {
       "id": "left-zero",
       "title": "Left multiplication by zero",
@@ -22,8 +22,14 @@
       "title": "Multiplication by zero on either side",
       "statement": "QuaternionExample.Statements.ZeroProducts",
       "witness": "QuaternionExample.Proofs.zero_products",
-      "catalogue_ids": ["M000001"],
-      "sources": [{"label": "Open TANUKI quaternion multiplication, specialized to integers"}]
+      "sources": [{"label": "Open TANUKI map M000001, quaternion multiplication, over the integers"}]
+    },
+    {
+      "id": "left-absorbing",
+      "title": "Zero absorbs products on the left",
+      "statement": "QuaternionExample.Statements.LeftAbsorbing",
+      "witness": "QuaternionExample.Proofs.left_absorbing",
+      "hypotheses": ["QuaternionExample.IsZero"]
     },
     {
       "id": "associative",

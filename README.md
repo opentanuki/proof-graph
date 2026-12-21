@@ -1,81 +1,72 @@
-# Open TANUKI proof graphs
+# Open TANUKI Proof Graphs
 
-Build a proof graph from a manifest and a Lean project. A claim has a stable ID,
-a Lean specification, and an optional proof witness. The generator checks each
-witness against its specification, audits the axioms, and draws edges from
-compiled Lean references. Each graph exports a browsable page and JSON, DOT, and
-SVG files.
+[Open TANUKI](https://opentanuki.com/) is a catalogue of what is known about
+the theoretical complexity and practical efficiency of computing multilinear
+and polynomial maps, and every result that it presents is backed by a proof
+graph in [Lean](https://lean-lang.org/), a proof assistant, whatever the
+source of the proof. A proof graph shows the formal statements behind a set of
+results as nodes, records which of them are proved and under which axioms, and
+draws an arrow from each statement to the statements whose proofs or
+hypotheses use it. This repository holds the tool that builds these graphs from
+a Lean project and a manifest naming the statements to show, writing each
+graph as JSON for the catalogue and the website and as a page that can be
+browsed offline.
 
-## Run the example
+A graph separates the two kinds of checking that a formal proof needs. Lean
+checks that each proof establishes its statement, while people review whether
+each statement says what the catalogue claims, so the graph gives every
+statement a fingerprint that changes whenever its meaning can change, keeping
+each review attached to the exact statement it covered. The graph also states
+what each proof rests on, so that a statement proved only under an unproved
+assumption is shown as conditional on that assumption rather than as proved.
 
-Install Python 3, Graphviz (`dot`), and Lean with Lake. The example pins Lean
-4.35.0 and uses only Lean's bundled libraries.
+## Repository layout
+
+The tool is a Python program that drives a Lean program, and the remaining
+directories hold its example, guides, and tests:
+
+- `proof_graph.py` builds and checks graphs, and `viewer.py` and `viewer.css`
+  render their pages.
+- `lean/Export.lean` reads the statements, proofs, and declarations of a
+  compiled Lean project, and `lean/versions.json` lists the Lean versions it
+  has been tested with.
+- `example/` is a small Lean project with a manifest, which the guides use as
+  their worked example.
+- `docs/` holds the guides, and `tests/` holds the test suite.
+
+## Building a first graph
+
+The tool needs Python 3, [Graphviz](https://graphviz.org/) for drawing the
+graph, and Lean with Lake, its build tool, which are best installed through
+[elan](https://github.com/leanprover/elan) so that each project gets the Lean
+version it names. From the repository root, the following commands build the
+graph of the example and then rebuild it to check that the result is the same:
 
 ```sh
 python3 proof_graph.py example/proof-graph.json
 python3 proof_graph.py example/proof-graph.json --check
 ```
 
-Open [the generated graph](build/proof-graph/dependency_graph.html). Click a
-node to view its specification, witness, and incoming dependency paths. The
-example formalizes zero multiplication for the integer Hamilton product, an
-instance of Open TANUKI map `M000001`. It also includes an open associativity
-claim and a proof of four-factor reassociation given associativity.
+The graph is written to `build/proof-graph/`, where
+`dependency_graph.html` shows the drawing and, for each statement, its exact
+Lean form, its proof, and the statements it depends on.
 
-Pass `--lake /path/to/bin/lake` to use a specific Lake executable. Pass
-`--output build/my-graph` to select another output directory. `--check` replays
-compilation, the audits, and graph generation, then compares all four artifacts
-byte for byte. Use the same Lean and Graphviz versions for a byte-for-byte replay.
+## Writing and checking graphs
 
-## Use the template with another project
+New contributors should start with [Writing proof graphs](docs/graphs.md),
+which explains how statements and proofs are organized in a Lean project, how
+the manifest describes them, and how the tool decides what each statement
+rests on, with the example as a running illustration. [Checking proof
+graphs](docs/checking.md) then explains what a build checks and records, how to
+replay a graph, which Lean versions are supported, and how to run the tests.
 
-1. Keep definitions and source-commented propositions in specification modules.
-   Define each claim with a Lean `abbrev` or `def` returning `Prop`, with any
-   required parameters and hypotheses. Put proof witnesses in proof modules.
-   See the example [specifications](example/QuaternionExample/Specs.lean) and
-   [proofs](example/QuaternionExample/Proofs.lean).
-2. Copy the [example manifest](example/proof-graph.json) and list the modules
-   that define the statements, witnesses, and helpers whose references the
-   graph should follow. Set `lean.project` to the Lake project directory when
-   it differs from the directory containing the manifest. Relative paths are
-   resolved from the manifest.
-3. Run `python3 /path/to/proof-graph/proof_graph.py path/to/manifest.json`.
-   A Lake project can serve multiple manifests. Give each graph its own output
-   directory.
+## Licensing
 
-| Manifest field | Meaning |
-| --- | --- |
-| `schema_version` | Use `1` for this format. |
-| `title` | Graph title. |
-| `lean.modules` | Lean module names to build and inspect, including helper modules whose bodies should be traversed. |
-| `lean.project` | Optional Lake project path. Defaults to the manifest's directory. |
-| `lean.allowed_axioms` | Optional list. Defaults to `Classical.choice`, `Quot.sound`, and `propext`. An empty list requires zero axioms. The audit always rejects `sorryAx`. |
-| `claims[].id` | Stable lowercase slug, used for links and JSON edge endpoints. |
-| `claims[].title` | Human-readable claim name. |
-| `claims[].statement` | Fully qualified Lean name of the specification. A statement belongs to one node per graph. |
-| `claims[].witness` | Fully qualified Lean proof name. Omit it or use `null` for an open claim. Add multiple citations to a node when they share a witness. |
-| `claims[].sources` | Optional citations with a `label` and optional HTTP(S) `url`. Include the source's theorem, equation, or passage in the label. |
-| `claims[].catalogue_ids` | Optional Open TANUKI record IDs for linking graph claims to the catalogue. |
+Open TANUKI uses two licenses.
 
-## Read the generated graph
+- **[Creative Commons Attribution 4.0 International (CC BY 4.0)](LICENSE-CONTENT)** covers original prose, artwork, and mathematical content, including the guides, the titles and source citations of statements, and the generated graphs, to the extent protected by copyright or database rights.
+- **[MIT](LICENSE)** covers the technical implementation, including the Python and Lean source code, the example project, the stylesheet, the tests, and configuration.
 
-Arrows point from prerequisite to dependent. Solid `proof` edges start at a
-constant referenced in a compiled witness body and can follow type or value
-references through intermediate declarations. The search stays in the listed
-modules and stops when it reaches another displayed witness. Each edge retains
-one shortest reference chain, ordered from the dependent witness back to the
-prerequisite witness. JSON `reference_evidence` records the references for every
-hop. These are dependencies of the particular compiled proof.
+In files that combine both, the prose, artwork, and mathematical content remain under CC BY 4.0 and the code remains under MIT. For example, the explanatory comments in a Lean file use CC BY 4.0, while its definitions and proofs use MIT.
 
-Dashed `premise` edges point from a named claim to a specification that mentions
-it in a propositional hypothesis. Read the Lean statement for the exact
-hypothesis. An audited claim with a named premise is `conditional`. An audited
-claim with a witness and no named premise is `proved`. Claims without a witness
-are `open`.
-
-The JSON includes Lean declaration names, their defining modules, printed
-statement and witness types, the axioms observed across the statement and
-witness, the Lean version, and the manifest hash. The witness audit requires a
-compiled proof body and a type definitionally equal to the full specification,
-with the same universe parameter count. Source correspondence is recorded by
-the graph author in Lean comments and citations.
+When reusing CC BY 4.0 material, credit Open TANUKI and the identified creators, retain supplied notices, link to the [source](https://opentanuki.com/) and [license](https://creativecommons.org/licenses/by/4.0/), and indicate any changes. Third-party materials, including statements and proofs drawn from other Lean projects, retain their own licenses and attribution requirements.
