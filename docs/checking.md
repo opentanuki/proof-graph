@@ -51,9 +51,11 @@ manifest agree with each other:
   listed hypothesis is assumed.
 - **Premises.** No nodes with witnesses are premises of each other, directly or
   through other nodes with witnesses.
-- **Catalogue links.** Every linked record has a valid catalogue identifier,
-  belongs to a node with a witness, and is linked once, and the manifest names
-  its verification.
+- **Certificates.** The statement of every certified node is the
+  unsatisfiability of its formula, a value of type `Std.Sat.CNF Nat`, and the
+  DIMACS file contains exactly the clauses of that formula in the same order.
+- **Catalogue links.** Every linked record has the form of a catalogue
+  identifier.
 
 ## The build record
 
@@ -91,8 +93,9 @@ python3 proof_graph.py example/proof-graph.json --check
 ```
 
 A replay that finds a missing or different file fails and names it. The JSON
-file depends only on the manifest, the project and its dependencies, the Lean
-version that `lean-toolchain` fixes, and this tool, while the drawing and the
+file depends only on the manifest and the certificate files it names, the
+project and its dependencies, the Lean version that `lean-toolchain` fixes, and
+this tool, while the drawing and the
 page also depend on the version of Graphviz, so a replay of all four files
 needs the Graphviz version that produced them.
 
@@ -128,22 +131,29 @@ python3 -m unittest discover -s tests -v
 ```
 
 The first tests check the manifest rules, the derivation of status from
-premises, and the fingerprint scheme without running Lean. The remaining tests
-build copies of the example and check that changing a definition changes the
-fingerprints of the statements that depend on it while editing a comment does
-not, that a negated statement has no premise, that an unlisted assumed
-proposition is rejected, that the catalogue section matches the nodes, and that
-the example builds with every listed Lean release that is installed. These
-tests are skipped when Lake or Graphviz is not available.
+premises and certificates, the reading of DIMACS files, and the fingerprint
+scheme without running Lean. The remaining tests build copies of the example
+project and check that changing a definition changes the fingerprints of the
+statements that depend on it while editing a comment does not, that a negated
+statement has no premise, that an unlisted assumed proposition is rejected,
+that declarations are shown as written and lemmas by their signatures, that a
+DIMACS file differing from its formula is rejected, and that the quaternion
+graph builds with every listed Lean release that is installed. The pigeonhole
+graph is built only with the example project's own release, since its encoding
+uses a form of `Std.Sat.CNF` that earlier releases lack. These tests are
+skipped when Lake or Graphviz is not available.
 
 ## What remains for review
 
 A successful build establishes that each witness proves its statement in Lean,
-using only the allowed axioms, and that every assumption of every statement is
-either a node or a listed hypothesis. Reviewers decide whether each statement,
+using only the allowed axioms, that every assumption of every statement is
+either a node or a listed hypothesis, and that each certified formula is the
+one in its DIMACS file, which leaves the review of meaning to people. Reviewers
+read the declarations marked for review and decide whether each statement,
 together with the definitions it uses, says what the catalogue claims, whether
 each listed hypothesis is a condition that the catalogue's claim also states,
-and whether the open premises of a conditional node are recorded in the scope
-of the verification. A review applies to the statement whose fingerprint it
-records, and a later build that changes the fingerprint requires the statement
-to be reviewed again.
+and whether each SAT encoding expresses the condition it is meant to. The
+proofs of SAT certificates are checked by the runs of the verification record
+rather than by the build, and a review applies to the statement or declaration
+whose fingerprint it records, so a later build that changes the fingerprint
+requires the review to be repeated.

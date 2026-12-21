@@ -1,29 +1,36 @@
 # Writing proof graphs
 
-A proof graph records which formal statements stand behind a set of Open
-TANUKI results, which of them are proved, and what each proof rests on. Each
-statement is a Lean proposition written so that a reviewer can compare it with
-the catalogue's claim line by line, while each proof is a Lean theorem that no
-one needs to read, since Lean checks it, and so the tool builds the graph from
-the compiled project rather than from its source text.
+A proof graph makes a formal proof reviewable by people. Lean checks that a
+proof establishes its statement, but only a person can check that the
+statement, together with every definition it uses, says what the source
+claims, and in a large proof these definitions are scattered across many files
+among thousands of lines of proof. A graph collects them: it shows the
+statements behind a set of Open TANUKI results, every definition that their
+meaning depends on, and the statements of the lemmas that their proofs pass
+through, while leaving out the proofs themselves, which Lean or a SAT proof
+checker has already checked. The graph is a guide to the evidence rather than
+evidence itself, since the replayable checks behind each result are recorded in
+the catalogue's verification records, which link to the graph.
 
 This guide explains how to write a graph, and it is best read through once
 before writing a first graph and consulted section by section afterwards. It
 begins with how statements and proofs are organized in a Lean project and how
-the manifest describes them, then covers how the tool decides what each
-statement assumes and how it derives the status and edges of each statement,
-and goes on through statement fingerprints and links to the catalogue, ending
-with how to read the generated files. The [example project](../example/) is
-complete and worth reading alongside the guide, and [Checking proof
-graphs](checking.md) explains how to run, record, and replay a build.
+the manifest describes them, then covers results that rest on SAT
+certificates, how the tool decides what each statement assumes, and how it
+derives the status and edges of each statement, and goes on through the
+declarations that the graph presents for review, their fingerprints, and links
+to the catalogue, ending with how to read the generated files. The [example
+project](../example/) contains two complete graphs that are worth reading
+alongside the guide, and [Checking proof graphs](checking.md) explains how to
+run, record, and replay a build.
 
 ## Statements and proofs
 
 A statement is a Lean `abbrev` or `def` whose value is a proposition, that is,
 whose type ends in `Prop`, with any parameters and hypotheses it needs written
 into its type or value. A proof of a statement, called its witness, is a
-theorem whose type is that statement. The example states that zero is a left
-zero of the integer Hamilton product in its [specification
+theorem whose type is that statement. The quaternion example states that zero
+is a left zero of the integer Hamilton product in its [specification
 module](../example/QuaternionExample/Specs.lean) and proves it in a separate
 [proof module](../example/QuaternionExample/Zero.lean):
 
@@ -39,13 +46,13 @@ theorem left_zero : Statements.LeftZero := by
 Statements and the definitions they use belong in specification modules, with
 comments that tie each definition and statement to the passage of the source it
 formalizes, while witnesses and the lemmas they need belong in proof modules
-that introduce no new statements. A reviewer then reads only the specification
-modules, since Lean decides whether each witness proves its statement. The
-tool accepts a witness when it has a compiled proof and its type is
-definitionally equal to the statement applied to all of the statement's
-parameters, with the same universe parameters, so a witness can spell the
-statement out in full, but it cannot add hypotheses or prove only a special
-case.
+that introduce no new statements. A reviewer then reads only what the
+specification modules define, since Lean decides whether each witness proves
+its statement. The tool accepts a witness when it has a compiled proof and its
+type is definitionally equal to the statement applied to all of the
+statement's parameters, with the same universe parameters, so a witness can
+spell the statement out in full, but it cannot add hypotheses or prove only a
+special case.
 
 Lean also reports the axioms that each statement and witness depend on, and the
 tool rejects any axiom outside the list `lean.allowed_axioms` in the manifest.
@@ -56,11 +63,11 @@ an unfinished proof, is always rejected.
 
 ## Statement nodes and the manifest
 
-A statement node is a statement together with its witness, if one exists, a
-permanent identifier, a title, and citations of its sources. A node without a
-witness is open, recording a statement whose proof is unknown or has not been
-formalized. The manifest is a JSON file that lists the Lean modules to read and
-the statement nodes to show, as in this excerpt from the [example
+A statement node is a statement together with its witness or certificate, if
+one exists, a permanent identifier, a title, and citations of its sources. A
+node with neither is open, recording a statement whose proof is unknown or has
+not been formalized. The manifest is a JSON file that lists the Lean modules to
+read and the statement nodes to show, as in this excerpt from the [quaternion
 manifest](../example/proof-graph.json):
 
 ```json
@@ -92,8 +99,7 @@ The manifest has the following fields:
 |---|---|
 | `schema_version` | Version of the manifest format, which is `1`. |
 | `title` | Title of the graph. |
-| `verification` | Optional identifier of the catalogue verification that the graph supports, as described in [Linking to the catalogue](#linking-to-the-catalogue). |
-| `lean.modules` | Lean modules to build and read, including every module that defines a statement or witness and every module whose declarations the proof edges should pass through. |
+| `lean.modules` | Lean modules to build and read, including every module that defines a statement or witness and every module whose declarations the proof edges and lemma lists should pass through. |
 | `lean.project` | Optional path to the Lake project, which is the directory of the manifest when omitted. |
 | `lean.allowed_axioms` | Optional list of the axioms that statements and witnesses may use. |
 | `nodes` | Statement nodes, at least one. |
@@ -105,15 +111,17 @@ Each statement node has the following fields:
 | `id` | Permanent identifier of the node within the graph, a lowercase slug such as `left-zero`. |
 | `title` | Short name of the statement for display. |
 | `statement` | Fully qualified Lean name of the statement. |
-| `witness` | Fully qualified Lean name of the witness, omitted or `null` for an open node. |
+| `witness` | Fully qualified Lean name of the witness, omitted or `null` for a node without one. |
+| `certificate` | SAT certificate behind the statement, as described in [Results certified by SAT solvers](#results-certified-by-sat-solvers), given in place of a witness. |
 | `hypotheses` | Propositions that the statement assumes as ordinary conditions, as described in [Hypotheses and premises](#hypotheses-and-premises). |
 | `sources` | Citations, each with a `label` that names the theorem, equation, or passage, and an optional HTTP or HTTPS `url`. |
-| `catalogue` | Catalogue records that the node formalizes, as described in [Linking to the catalogue](#linking-to-the-catalogue). |
+| `catalogue` | Identifiers of the catalogue records that the node formalizes, as described in [Linking to the catalogue](#linking-to-the-catalogue). |
 
 Each node names a different statement and a different witness, so that a
 statement has one place in the graph. Paths in the manifest are resolved from
 the manifest's directory, and a Lake project can serve several manifests, each
-written to its own output directory.
+written to its own output directory, as the example project does for its
+quaternion and pigeonhole graphs.
 
 ## Proofs from other sources
 
@@ -128,20 +136,75 @@ project's formulation is checked by Lean wherever the witness uses it, and its
 declarations are identified by the pinned revision, as described in [Statement
 fingerprints](#statement-fingerprints).
 
+## Results certified by SAT solvers
+
+Some results rest on a search too large for a proof assistant, in which a SAT
+solver shows that a Boolean formula in conjunctive normal form (CNF) has no
+satisfying assignment and writes a proof of this in a format such as DRAT or
+LRAT, which a separate proof checker then verifies. Such a result enters a graph
+as a certified node, whose statement asserts in Lean that a formula defined in
+Lean is unsatisfiable, and as a bridge theorem with a witness, whose statement
+assumes the certified statement and derives the mathematical claim from it.
+The [pigeonhole example](../example/PigeonholeExample/Specs.lean) encodes
+seating three pigeons in two holes, with one hole per pigeon and no shared
+holes, as the formula `pigeonhole`, and derives that no map from three
+elements to two is injective:
+
+```lean
+abbrev PigeonholeUnsat : Prop := pigeonhole.Unsat
+
+abbrev NoInjection : Prop :=
+  PigeonholeUnsat → ∀ f : Fin 3 → Fin 2, ∃ i j, i ≠ j ∧ f i = f j
+```
+
+The certified node gives a `certificate` in place of a witness:
+
+```json
+{
+  "id": "pigeonhole-unsat",
+  "title": "The pigeonhole formula is unsatisfiable",
+  "statement": "PigeonholeExample.Statements.PigeonholeUnsat",
+  "certificate": {
+    "formula": "PigeonholeExample.pigeonhole",
+    "dimacs": "sat/pigeonhole.cnf",
+    "format": "lrat",
+    "proof": "sat/pigeonhole.lrat"
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `formula` | Fully qualified Lean name of the formula, a value of type `Std.Sat.CNF Nat`. |
+| `dimacs` | Path of the formula in DIMACS format, the input that the solver and the proof checker read. |
+| `format` | Format of the proof, such as `lrat` or `drat`. |
+| `proof` | Optional path of the proof file, whose hash the graph records. |
+
+The statement of a certified node must be `Std.Sat.CNF.Unsat` applied to the
+formula, and the build evaluates the formula in Lean, writes it in DIMACS
+format, and requires the DIMACS file to contain the same clauses in the same
+order, ignoring comments and line breaks, under a problem line that counts them
+correctly. The formula that a reviewer reads in
+Lean is therefore the formula that the proof checker read, and a review of the
+encoding reduces to reading its Lean definitions, which the graph presents with
+the statement. The graph records the hashes of the DIMACS and proof files but
+does not check the proof, which is the work of the verification record whose
+runs replay the proof checker.
+
 ## Hypotheses and premises
 
 What a statement assumes is read from its hypotheses. To find them, the tool
 unfolds the statement's definition once, applied to its parameters, and then
 unfolds only reducible definitions, which include every `abbrev`. The
 hypotheses are the parameters and leading quantified variables whose types are
-propositions, so `ReassociateFour` in the example, which begins
+propositions, so `ReassociateFour` in the quaternion example, which begins
 `Associative →`, has the hypothesis `Associative`, while a negation such as
 `¬ Associative` has none, because Lean's negation is not a reducible
 definition.
 
 A hypothesis that mentions the statement of another node makes that node a
 premise, which the graph shows as a dashed arrow, so `associative` is a premise
-of `reassociate-four`.
+of `reassociate-four`, and `pigeonhole-unsat` is a premise of `no-injection`.
 
 Every other proposition in a hypothesis that could be an unproved input must be
 declared. A declaration is local when it is defined in the Lean project itself
@@ -156,11 +219,11 @@ Git dependency, and two kinds of declaration count as assumed propositions:
 
 Each assumed proposition must be the statement of a node or be listed in the
 node's `hypotheses`, which accepts it as an ordinary condition of the
-statement. The example's `left-absorbing` node lists `QuaternionExample.IsZero`
-in this way, since its statement assumes that `x` is zero in order to conclude
-that `xy` is zero. The build fails for an assumed proposition that is neither,
-for a listed proposition that the statement does not assume, and for a listed
-proposition that is the statement of a node.
+statement. The quaternion example's `left-absorbing` node lists
+`QuaternionExample.IsZero` in this way, since its statement assumes that `x` is
+zero in order to conclude that `xy` is zero. The build fails for an assumed
+proposition that is neither, for a listed proposition that the statement does
+not assume, and for a listed proposition that is the statement of a node.
 
 These rules make the treatment of every assumption an explicit and reviewable
 decision, recorded in the manifest: an input that is not yet proved becomes an
@@ -171,21 +234,26 @@ is taken as an ordinary condition without being listed.
 
 ## Status
 
-The status of a node follows from its witness and its premises. A node without
-a witness is `open`. A node with a witness has open premises, which are its
-premises without witnesses together with the open premises of its premises
-with witnesses, and it is `proved` when it has no open premises and
-`conditional` otherwise, with the open premises listed in `open_premises`.
+The status of a node follows from its witness or certificate and from its
+premises. A node with a certificate is `certified`, and a node with neither a
+witness nor a certificate is `open`. A node with a witness rests on its
+premises: on each premise without a witness, and, through each premise with a
+witness, on whatever that premise rests on. Of the nodes it rests on, the open
+ones are listed in `open_premises` and the certified ones in `certificates`,
+and the node is `conditional` when it rests on an open node, `certified` when
+it rests only on certified nodes, and `proved` when it rests on neither.
 
-In the example, `reassociate-four` is conditional on `associative`, and it
-would become proved, without any change to its own witness, once `associative`
-had a witness. A statement proved under an unproved assumption is therefore
-never shown as proved, while one whose assumptions are all proved elsewhere in
-the graph is. Nodes with witnesses that are premises of each other, directly or
-through other nodes with witnesses, would otherwise appear to support each
-other, so the build rejects them.
+In the quaternion example, `reassociate-four` is conditional on `associative`,
+and it would become proved, without any change to its own witness, once
+`associative` had a witness, while in the pigeonhole example, `no-injection` is
+certified because it rests on the certificate of `pigeonhole-unsat`. A
+statement proved under an unproved assumption is therefore never shown as
+proved, and one that rests on a SAT certificate always says so. Nodes with
+witnesses that are premises of each other, directly or through other nodes with
+witnesses, would otherwise appear to support each other, so the build rejects
+them.
 
-## Proof edges
+## Proof edges and lemmas
 
 A solid arrow, called a proof edge, shows that one witness uses another in its
 compiled proof. To find these edges, the tool starts from the declarations that
@@ -196,97 +264,94 @@ references in `path`, ordered from the dependent witness back to the
 prerequisite, and the references along every chain are recorded in
 `reference_evidence`.
 
-The edges therefore describe the compiled proof rather than the argument of a
-paper. In the example, the witness of `zero-products` applies a private lemma
+The same search lists the lemmas of each node, which are the theorems written
+in the listed modules that the witness's proof uses before it reaches another
+node's witness. Their statements outline the proof at the level of its steps,
+so that a reader can follow a long proof without reading it, and theorems that
+Lean generates, such as equations for definitions, are left out. The edges and
+lemmas describe the compiled proof rather than the argument of a paper: in the
+quaternion example, the witness of `zero-products` applies a private lemma
 that uses the witnesses of `left-zero` and `right-zero`, so both edges pass
-through that lemma, and a witness that uses a lemma proved independently of
-every node has no edge to the nodes it might have used.
+through that lemma, which is the node's one lemma.
+
+## Declarations
+
+The declarations of a graph are the definitions, structures, and theorems that
+its statements and lemmas mention, followed through every declaration they
+mention in turn, as far as the declarations of the project itself reach. Each
+declaration is shown as it was written in the source, including its
+documentation, except that theorems are shown by their signatures alone, so
+that no proof appears in the graph. Declarations that Lean generates, such as
+the fields and constructors of a structure or the equations of a definition by
+pattern matching, are folded into the declaration that produced them, and
+declarations from Lean's own library or a Git dependency are listed by name,
+with a link to their documentation for Lean, Batteries, and Mathlib.
+
+A declaration is marked for review when the meaning of some statement depends
+on it, and the declarations marked for review are together everything that
+must be compared with the sources, which for the quaternion example's
+`left-absorbing` node are the statement itself, `IsZero`, `Quaternion`, `mul`,
+and `zero`. The remaining declarations are context: the lemmas and witnesses,
+and the definitions that only their statements mention, such as the
+`assignment` of pigeons to holes that the pigeonhole proof constructs, which
+help a reader follow a proof but need no review.
 
 ## Statement fingerprints
 
 Every node records `statement_sha256`, a SHA-256 hash of its statement and of
-everything that the statement's meaning depends on. Local declarations are
-hashed by their content as Lean's kernel sees it, which is the type of each
-declaration and the value of each definition, while a theorem is hashed by its
-statement alone, since any proof of it serves equally. Names of bound
-variables, implicit and explicit annotations, comments, and documentation are
-left out, and declarations that refer to each other, such as an inductive type
-and its constructors, are hashed as one group. A declaration from Lean's own
-library is identified by its name and the commit of Lean that built the graph,
-and one from a Git dependency by its name and the package's pinned revision.
+everything that the statement's meaning depends on, and every declaration
+records the same kind of hash in `sha256`. Local declarations are hashed by
+their content as Lean's kernel sees it, which is the type of each declaration
+and the value of each definition, while a theorem is hashed by its statement
+alone, since any proof of it serves equally. Names of bound variables,
+implicit and explicit annotations, comments, and documentation are left out,
+and declarations that refer to each other, such as an inductive type and its
+constructors, are hashed as one group. A declaration from Lean's own library is
+identified by its name and the commit of Lean that built the graph, and one
+from a Git dependency by its name and the package's pinned revision.
 
 Two statements with the same fingerprint therefore have the same meaning in
 Lean's kernel, so a review recorded against a fingerprint remains valid as long
-as the fingerprint is unchanged. Editing a comment leaves every fingerprint
-unchanged, while changing a definition, even one that a statement reaches only
-through other definitions, changes the fingerprint of every statement that
-depends on it. Upgrading Lean or a Git dependency changes the fingerprint of
-every statement that uses its declarations, even when those declarations are
-unchanged, so an upgrade requires the reviews of the affected statements to be
-confirmed again.
+as the fingerprint is unchanged, and a review of a single declaration can be
+recorded against that declaration's hash and reused by every statement that
+depends on it. Editing a comment leaves every fingerprint unchanged, while
+changing a definition, even one that a statement reaches only through other
+definitions, changes the fingerprint of every statement that depends on it.
+Upgrading Lean or a Git dependency changes the fingerprint of every statement
+that uses its declarations, even when those declarations are unchanged, so an
+upgrade requires the reviews of the affected statements to be confirmed again.
 
 ## Linking to the catalogue
 
-In the catalogue, a [verification
+Each node lists in `catalogue` the identifiers of the catalogue records that
+it formalizes, such as the result `R000001` or the map `M000001`, so that the
+graph can link to the pages that present them. The link in the other direction
+belongs to the catalogue: a [verification
 record](https://github.com/opentanuki/database/blob/main/docs/catalogue.md#verifications)
-describes a check that anyone can repeat, together with the results,
-algorithms, circuits, or implementations that it checks, and for a check in a
-proof assistant it gives each of these targets the declaration that was checked
-and its formal statement. A graph supports one verification, which the
-manifest names in `verification`, and each node lists the catalogue records it
-formalizes in `catalogue`:
-
-```json
-"verification": "V000001",
-"nodes": [
-  {
-    "id": "upper-bound",
-    "title": "Eight multiplications suffice",
-    "statement": "Example.Statements.UpperBound",
-    "witness": "Example.Proofs.upper_bound",
-    "catalogue": [{"result": "R000001"}]
-  }
-]
-```
-
-Each entry in `catalogue` names one record of type `result`, `algorithm`,
-`circuit`, or `implementation` by its catalogue identifier, such as `R000001`.
-A node that links a record must have a witness, each record is linked from one
-node, and a manifest that links any record must name its verification.
-
-The graph then contains a `catalogue` section that gives the verification and
-one target for each linked record, ordered by record type and identifier, so
-that the catalogue can compare the graph with its verification record:
-
-| Field | Meaning |
-|---|---|
-| `result`, `algorithm`, `circuit`, or `implementation` | The linked record. |
-| `node` | Identifier of the node that formalizes the record. |
-| `declaration` | Fully qualified name of the witness, the declaration that Lean checked. |
-| `formal_statement` | The statement as Lean prints it after unfolding, as in the node's `statement_type`. |
-| `statement` | Fully qualified name of the statement. |
-| `statement_sha256` | Fingerprint of the statement. |
-| `status` | Status of the node, `proved` or `conditional`. |
-| `open_premises` | Open premises of the node, which belong among the limitations of the verification's scope. |
-| `observed_axioms` | Axioms that the statement and witness depend on. |
+of a proof in Lean gives, in its `formalization.correspondence` field, the
+location of an explanation of how the formal statement matches the catalogue's
+claim, which is the address of the graph's page. The verification record, not
+the graph, holds the commands that replay the proof and the outcomes of its
+runs.
 
 ## Reading a generated graph
 
 A build writes four files: `dependency_graph.json`, the complete graph that the
-catalogue and the website read, `dependency_graph.dot` and
-`dependency_graph.svg`, the drawing in the format of Graphviz and as an image,
-and `dependency_graph.html`, a page that shows the drawing and every node and
-needs no network access.
+website reads, `dependency_graph.dot` and `dependency_graph.svg`, the drawing in
+the format of Graphviz and as an image, and `dependency_graph.html`, a page
+that shows the drawing, every node, and every declaration, and needs no network
+access.
 
 In the drawing, arrows point from a prerequisite to the node that depends on
 it, with solid proof edges and dashed premise edges. Proved nodes are green,
-conditional nodes are amber, and open nodes are gray with a dashed outline, and
-every node that is not proved also shows its status in its label. Selecting a
-node moves to its entry below the drawing, which shows the statement's Lean
-name, module, printed form, and fingerprint, followed by its open premises,
-listed hypotheses, witness, axioms, catalogue records, sources, and
-dependencies, where the chain of references behind each proof edge can be
-expanded.
+certified nodes are blue, conditional nodes are amber, and open nodes are gray
+with a dashed outline, and every node that is not proved also shows its status
+in its label. Selecting a node moves to its entry below the drawing, which
+shows the statement as written and as Lean elaborates it, its fingerprint, the
+nodes it rests on, its listed hypotheses, its witness or certificate, axioms,
+catalogue records, and sources, and the declarations to review and lemmas of
+the proof, each linked to its entry in the lists of declarations that follow
+the nodes.
 
 In the JSON file, each node repeats the fields of the manifest and adds what the
 build found:
@@ -297,12 +362,20 @@ build found:
 | `statement_type` | The statement as Lean prints it after the unfolding described in [Hypotheses and premises](#hypotheses-and-premises). |
 | `witness_type` | Type of the compiled witness as Lean prints it. |
 | `statement_sha256` | Fingerprint of the statement. |
+| `statement_declaration` | The declaration that defines the statement. |
+| `review_declarations` | Declarations marked for review that the statement depends on. |
+| `lemmas` | Lemmas that the witness's proof uses. |
+| `certificate` | Formula and format of a certificate, with the path, hash, and size of the DIMACS file and the path and hash of the proof file. |
 | `axioms` | Axioms that the statement and witness depend on. |
 | `premises` | Nodes whose statements the hypotheses mention. |
-| `status` | `proved`, `conditional`, or `open`. |
-| `open_premises` | Open premises of a node with a witness. |
+| `status` | `proved`, `certified`, `conditional`, or `open`. |
+| `open_premises`, `certificates` | Open and certified nodes that a node with a witness rests on. |
 
-Each edge gives its `source`, `target`, and `kind`, which is `proof` or
-`premise`, and a proof edge also gives its `path`. The `build` section records
-how the graph was built, as described in [Checking proof
+The `declarations` object gives each declaration under its Lean name, with its
+`display_name`, `kind`, `module`, `line`, `doc`, `signature`, `source`,
+`sha256`, and `review` mark, the local declarations it `uses` and is `used_by`,
+and the `external` declarations it uses from Lean's library and Git
+dependencies. Each edge gives its `source`, `target`, and `kind`, which is
+`proof` or `premise`, and a proof edge also gives its `path`. The `build`
+section records how the graph was built, as described in [Checking proof
 graphs](checking.md#the-build-record).

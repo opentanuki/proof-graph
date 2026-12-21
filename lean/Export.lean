@@ -1,6 +1,7 @@
 -- A plain Lean file loads the private bodies needed for reference inspection.
 -- PROJECT_IMPORTS
 import Lean
+import Std.Sat.CNF.Dimacs
 
 open Lean Meta Elab Command
 
@@ -13,6 +14,7 @@ private structure Node where
   id : String
   statement : Name
   witness : Option Name
+  formula : Option Name
   deriving FromJson
 
 private structure Pin where
@@ -134,6 +136,66 @@ private def constantContent (info : ConstantInfo) : String × Array Name :=
       (body, refs)
   (content, (info.type.getUsedConstantsAsSet ++ extra).toArray)
 
+/-! ## Source declarations
+
+Constructors, recursors, structure fields, and other generated declarations
+belong to the declaration written in the source that produced them, which is
+the unit that the graph displays. -/
+
+private partial def climbToConstant (env : Environment) (name : Name) : Option Name :=
+  if name.isAnonymous then none
+  else if env.contains name then some name
+  else climbToConstant env name.getPrefix
+
+-- Declaration written in the source that produced this one
+private partial def ownerOf (name : Name) : MetaM Name := do
+  let env ← getEnv
+  match env.find? name with
+  | some (.ctorInfo v) => ownerOf v.induct
+  | some (.recInfo _) => ownerOf name.getPrefix
+  | _ =>
+    if let some info := env.getProjectionFnInfo? name then
+      return ← ownerOf info.ctorName
+    if isAuxRecursor env name || isNoConfusion env name then
+      return ← ownerOf name.getPrefix
+    let some parent := climbToConstant env name.getPrefix | return name
+    if (privateToUserName name).isInternalDetail || (← findDeclarationRanges? name).isNone then
+      ownerOf parent
+    else
+      return name
+
+private def displayKind (name : Name) : MetaM String := do
+  let env ← getEnv
+  match env.find? name with
+  | some (.thmInfo _) => return "theorem"
+  | some (.axiomInfo _) => return "axiom"
+  | some (.opaqueInfo _) => return "opaque"
+  | some (.inductInfo _) =>
+    return if isClass env name then "class" else if isStructure env name then "structure" else "inductive"
+  | some (.defnInfo _) =>
+    return if (← getReducibilityStatus name) matches .reducible then "abbrev" else "definition"
+  | _ => return "declaration"
+
+private def readable (x : MetaM α) : MetaM α :=
+  withOptions (fun options => (options.setBool `pp.universes false).setBool `pp.proofs false) x
+
+-- Location, documentation, and signature of a source declaration
+private def describeOwner (name : Name) : MetaM Json := do
+  let env ← getEnv
+  let range ← findDeclarationRanges? name
+  let range := range.map fun ranges => Json.mkObj [
+    ("line", toJson ranges.range.pos.line), ("column", toJson ranges.range.pos.column),
+    ("end_line", toJson ranges.range.endPos.line), ("end_column", toJson ranges.range.endPos.column)]
+  return Json.mkObj [
+    ("name", toJson name),
+    ("display_name", toJson (privateToUserName name)),
+    ("private", toJson (isPrivateName name)),
+    ("kind", toJson (← displayKind name)),
+    ("module", toJson (definingModule env name)),
+    ("range", toJson range),
+    ("doc", toJson (← findDocString? env name)),
+    ("signature", toJson (← readable do return (← PrettyPrinter.ppSignature name).fmt.pretty))]
+
 -- Local declarations reachable from the statements, with pinned ones named only
 private def exportConstants (origins : Array (Option String)) (roots : Array Name) : MetaM (Array Json) := do
   let mut pending := roots
@@ -150,7 +212,8 @@ private def exportConstants (origins : Array (Option String)) (roots : Array Nam
       let (content, refs) := constantContent (← getConstInfo name)
       pending := pending ++ refs
       records := records.push (Json.mkObj [
-        ("name", toJson name), ("content", toJson content), ("references", toJson refs)])
+        ("name", toJson name), ("content", toJson content), ("references", toJson refs),
+        ("owner", toJson (← ownerOf name))])
   return records
 
 -- Source files of the local modules in the import closure
@@ -219,6 +282,23 @@ private def statementHypotheses (spec : ConstantInfo) : MetaM (String × Array N
       let expanded ← mkForallFVars binders conclusion
       return ((← ppExpr expanded).pretty, refs.toArray)
 
+private unsafe def evalDimacsUnsafe (formula : Name) : MetaM String :=
+  evalExpr String (mkConst ``String) (mkApp (mkConst ``Std.Sat.CNF.dimacs) (mkConst formula))
+
+@[implemented_by evalDimacsUnsafe]
+private opaque evalDimacs (formula : Name) : MetaM String
+
+-- DIMACS text of a formula whose unsatisfiability the statement asserts
+private def formulaDimacs (spec : ConstantInfo) (formula : Name) : MetaM String := do
+  let info ← getConstInfo formula
+  let cnf := mkApp (mkConst ``Std.Sat.CNF [Level.zero]) (mkConst ``Nat)
+  unless info.levelParams.isEmpty && (← isDefEq info.type cnf) do
+    throwError "Formula {formula} must be a value of type Std.Sat.CNF Nat."
+  let unsat ← mkAppM ``Std.Sat.CNF.Unsat #[mkConst formula]
+  unless spec.levelParams.isEmpty && (← isDefEq (mkConst spec.name) unsat) do
+    throwError "Statement {spec.name} must state Std.Sat.CNF.Unsat {formula}."
+  evalDimacs formula
+
 private def describeNode (origins : Array (Option String)) (modules : Array Name) (node : Node) : MetaM Json := do
   let spec ← getConstInfo node.statement
   let specModule ← checkModule modules spec.name
@@ -237,6 +317,9 @@ private def describeNode (origins : Array (Option String)) (modules : Array Name
       throwError "Witness {name} has type {proof.type}, expected {expected}."
     axioms := axioms ++ NameSet.ofList (← collectAxioms name).toList
     witnessType := some (← ppExpr proof.type).pretty
+  let dimacs ← match node.formula with
+    | some formula => some <$> formulaDimacs spec formula
+    | none => pure none
   return Json.mkObj [
     ("id", toJson node.id),
     ("statement", toJson spec.name),
@@ -247,7 +330,8 @@ private def describeNode (origins : Array (Option String)) (modules : Array Name
     ("witness_module", toJson witnessModule),
     ("hypothesis_references", toJson hypothesisRefs),
     ("hypothesis_propositions", toJson propositions),
-    ("axioms", toJson axioms.toArray)]
+    ("axioms", toJson axioms.toArray),
+    ("dimacs", toJson dimacs)]
 
 private def exportReferences (env : Environment) (data : ExportInput) : MetaM (Array Json) := do
   let selected := env.allImportedModuleNames.map data.modules.contains
@@ -280,7 +364,14 @@ run_cmd liftTermElabM do
   let origins ← moduleOrigins data.pinned
   let nodes ← data.nodes.mapM fun node => describeNode origins data.modules node
   let references ← exportReferences (← getEnv) data
-  let constants ← exportConstants origins (data.nodes.map (·.statement))
+  let env ← getEnv
+  let lemmas ← (references.filterMap fun record => (record.getObjValAs? Name "name").toOption).filterM fun name => do
+    return (env.find? name matches some (.thmInfo _)) && (← ownerOf name) == name &&
+      (← findDeclarationRanges? name).isSome
+  let constants ← exportConstants origins (data.nodes.map (·.statement) ++ lemmas)
+  let owners := constants.filterMap fun record => (record.getObjValAs? Name "owner").toOption
+  let owners := (NameSet.ofList owners.toList).toArray
+  let owners ← owners.mapM fun name => describeOwner name
   let sources ← localSources origins
   let output := Json.mkObj [
     ("lean_version", toJson Lean.versionString),
@@ -288,5 +379,7 @@ run_cmd liftTermElabM do
     ("nodes", toJson nodes),
     ("declarations", toJson references),
     ("constants", toJson constants),
+    ("owners", toJson owners),
+    ("lemmas", toJson lemmas),
     ("sources", toJson sources)]
   IO.FS.writeFile (directory / "compiled.json") output.compress

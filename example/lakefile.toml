@@ -1,6 +1,10 @@
 name = "proof-graph-example"
-defaultTargets = ["QuaternionExample"]
+defaultTargets = ["QuaternionExample", "PigeonholeExample"]
 
 [[lean_lib]]
 name = "QuaternionExample"
 globs = ["QuaternionExample.+"]
+
+[[lean_lib]]
+name = "PigeonholeExample"
+globs = ["PigeonholeExample.+"]

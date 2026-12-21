@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build and replay portable graphs of Lean statements and proof witnesses."""
+"""Build and replay review graphs of Lean statements, definitions, and proofs."""
 
 import argparse
-from collections import deque
+from collections import defaultdict, deque
 import hashlib
 import json
 import os
@@ -19,18 +19,13 @@ ROOT = Path(__file__).resolve().parent
 DEFAULT_AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
 MODULE_COMPONENT = r"(?:[^\W\d][\w'!?]*|«[^»/:@\\\x00-\x1f]+»)"
 MODULE_NAME = re.compile(rf"{MODULE_COMPONENT}(?:\.{MODULE_COMPONENT})*")
+SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 TOOLCHAIN = re.compile(r"leanprover/lean4:v?(\S+)")
 FINGERPRINT_SCHEME = "proof-graph statement v1"
-
-
-def catalogue_pattern(prefix):
-    return re.compile(rf"{prefix}(?:[0-9]{{6}}|[1-9][0-9]{{6,}})")
-
-
-# catalogue record types that a verification can target, with their ID patterns
-CATALOGUE_TARGETS = {kind: catalogue_pattern(prefix) for kind, prefix in
-                     (("result", "R"), ("algorithm", "A"), ("circuit", "C"), ("implementation", "I"))}
-VERIFICATION_ID = catalogue_pattern("V")
+# identifiers of Open TANUKI catalogue records, by type prefix
+CATALOGUE_ID = re.compile(r"(?:MOD|MEAS|[DOMQRACIVBP])(?:[0-9]{6}|[1-9][0-9]{6,})")
+# generated names that the declaration view leaves out
+INTERNAL_NAME = re.compile(r"(?:^|\.)(?:_|(?:match|proof|eq|omega)_[0-9_]+(?:\.|$))")
 
 
 def fields(value, location, required, optional=()):
@@ -74,36 +69,35 @@ def canonical(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def catalogue_target(target, location):
-    """Return the record type and ID of one catalogue link."""
-    if not isinstance(target, dict) or len(target) != 1:
-        raise ValueError(f"{location} must name exactly one catalogue record")
-    (kind, record), = target.items()
-    if kind not in CATALOGUE_TARGETS:
-        raise ValueError(f"{location} must name a {', '.join(CATALOGUE_TARGETS)}")
-    if not isinstance(record, str) or not CATALOGUE_TARGETS[kind].fullmatch(record):
-        raise ValueError(f"{location} must give a valid {kind} ID")
-    return kind, record
+def validate_certificate(certificate, where):
+    fields(certificate, where, ("formula", "dimacs", "format"), ("proof",))
+    text_field(certificate, "formula")
+    text_field(certificate, "dimacs")
+    if not SLUG.fullmatch(text_field(certificate, "format")):
+        raise ValueError(f"{where}.format must be a lowercase name such as lrat or drat")
+    if "proof" in certificate:
+        text_field(certificate, "proof")
 
 
-def validate_node(claim, index):
+def validate_node(node, index):
     where = f"nodes[{index}]"
-    fields(claim, where, ("id", "title", "statement"), ("witness", "sources", "catalogue", "hypotheses"))
-    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", text_field(claim, "id")):
+    fields(node, where, ("id", "title", "statement"),
+           ("witness", "certificate", "sources", "catalogue", "hypotheses"))
+    if not SLUG.fullmatch(text_field(node, "id")):
         raise ValueError(f"{where}.id must be a lowercase slug")
-    text_field(claim, "title")
-    text_field(claim, "statement")
-    if claim.get("witness") is not None:
-        text_field(claim, "witness")
-    string_list(claim.get("hypotheses", []), f"{where}.hypotheses")
-    targets = claim.get("catalogue", [])
-    if not isinstance(targets, list):
-        raise ValueError(f"{where}.catalogue must be an array")
-    for position, target in enumerate(targets):
-        catalogue_target(target, f"{where}.catalogue[{position}]")
-    if targets and claim.get("witness") is None:
-        raise ValueError(f"{where} links catalogue records but has no witness")
-    sources = claim.get("sources", [])
+    text_field(node, "title")
+    text_field(node, "statement")
+    if node.get("witness") is not None:
+        text_field(node, "witness")
+    if "certificate" in node:
+        if node.get("witness") is not None:
+            raise ValueError(f"{where} has both a witness and a certificate")
+        validate_certificate(node["certificate"], f"{where}.certificate")
+    string_list(node.get("hypotheses", []), f"{where}.hypotheses")
+    records = string_list(node.get("catalogue", []), f"{where}.catalogue")
+    if any(not CATALOGUE_ID.fullmatch(record) for record in records):
+        raise ValueError(f"{where}.catalogue must list Open TANUKI catalogue identifiers")
+    sources = node.get("sources", [])
     if not isinstance(sources, list):
         raise ValueError(f"{where}.sources must be an array")
     for source in sources:
@@ -118,13 +112,10 @@ def validate_node(claim, index):
 def load_manifest(path):
     raw = path.read_bytes()
     config = json.loads(raw, object_pairs_hook=unique_object)
-    fields(config, "manifest", ("schema_version", "title", "lean", "nodes"), ("verification",))
+    fields(config, "manifest", ("schema_version", "title", "lean", "nodes"))
     if type(config["schema_version"]) is not int or config["schema_version"] != 1:
         raise ValueError("schema_version must be 1")
     text_field(config, "title")
-    if "verification" in config and not (isinstance(config["verification"], str)
-                                         and VERIFICATION_ID.fullmatch(config["verification"])):
-        raise ValueError("verification must be an Open TANUKI verification ID")
     lean = config["lean"]
     fields(lean, "lean", ("modules",), ("project", "allowed_axioms"))
     modules = string_list(lean["modules"], "lean.modules")
@@ -134,20 +125,15 @@ def load_manifest(path):
         text_field(lean, "project")
     string_list(lean.get("allowed_axioms", DEFAULT_AXIOMS), "lean.allowed_axioms")
 
-    claims = config["nodes"]
-    if not isinstance(claims, list) or not claims:
+    nodes = config["nodes"]
+    if not isinstance(nodes, list) or not nodes:
         raise ValueError("nodes must list at least one statement node")
-    for index, claim in enumerate(claims):
-        validate_node(claim, index)
+    for index, node in enumerate(nodes):
+        validate_node(node, index)
     for key in ("id", "statement", "witness"):
-        names = [claim[key] for claim in claims if claim.get(key) is not None]
+        names = [node[key] for node in nodes if node.get(key) is not None]
         if len(set(names)) != len(names):
             raise ValueError(f"Each statement node must have a unique {key}")
-    targets = [catalogue_target(target, "catalogue") for claim in claims for target in claim.get("catalogue", [])]
-    if len(set(targets)) != len(targets):
-        raise ValueError("Each catalogue record must be linked from one statement node")
-    if targets and "verification" not in config:
-        raise ValueError("A manifest that links catalogue records must name its verification")
     return config, sha256(raw)
 
 
@@ -193,7 +179,8 @@ def lake_packages(project):
 
 def compile_lean(config, project, lake, exporter, pinned):
     modules = config["lean"]["modules"]
-    claims = [dict(id=c["id"], statement=c["statement"], witness=c.get("witness")) for c in config["nodes"]]
+    nodes = [dict(id=node["id"], statement=node["statement"], witness=node.get("witness"),
+                  formula=node.get("certificate", {}).get("formula")) for node in config["nodes"]]
     pins = [dict(origin=origin, directory=str(directory)) for origin, (_, directory) in sorted(pinned.items())]
     imports = "\n".join(f"import {module}" for module in modules)
     lean_source = exporter.read_text(encoding="utf-8")
@@ -201,11 +188,70 @@ def compile_lean(config, project, lake, exporter, pinned):
         directory = Path(temporary)
         export = directory / "Export.lean"
         export.write_text(lean_source.replace("-- PROJECT_IMPORTS", imports), encoding="utf-8")
-        (directory / "input.json").write_text(json.dumps(dict(modules=modules, nodes=claims, pinned=pins)),
+        (directory / "input.json").write_text(json.dumps(dict(modules=modules, nodes=nodes, pinned=pins)),
                                               encoding="utf-8")
         env = dict(os.environ, PROOF_GRAPH_EXPORT_DIR=str(directory))
         subprocess.run([lake, "env", "lean", str(export)], cwd=project, env=env, check=True)
         return json.loads((directory / "compiled.json").read_text(encoding="utf-8"))
+
+
+def parse_dimacs(text, where):
+    """Return the variable count and the ordered clauses of a DIMACS CNF file."""
+    header, literals = None, []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("c"):
+            continue
+        if stripped.startswith("p"):
+            parts = stripped.split()
+            if header is not None or len(parts) != 4 or parts[1] != "cnf":
+                raise ValueError(f"{where} has an invalid problem line {stripped!r}")
+            header = int(parts[2]), int(parts[3])
+            continue
+        if header is None:
+            raise ValueError(f"{where} has clauses before its problem line")
+        literals.extend(int(token) for token in stripped.split())
+    if header is None:
+        raise ValueError(f"{where} has no problem line")
+    if literals and literals[-1] != 0:
+        raise ValueError(f"{where} ends inside a clause")
+    clauses, clause = [], []
+    for literal in literals:
+        if literal == 0:
+            clauses.append(tuple(clause))
+            clause = []
+        elif abs(literal) > header[0]:
+            raise ValueError(f"{where} uses variable {abs(literal)} beyond its {header[0]} variables")
+        else:
+            clause.append(literal)
+    if len(clauses) != header[1]:
+        raise ValueError(f"{where} declares {header[1]} clauses but contains {len(clauses)}")
+    return header[0], clauses
+
+
+def check_certificate(node, record, base):
+    """Compare a certificate's CNF file with the formula in the Lean statement."""
+    certificate = node["certificate"]
+    path = base / certificate["dimacs"]
+    data = path.read_bytes()
+    variables, clauses = parse_dimacs(data.decode("utf-8"), certificate["dimacs"])
+    _, expected = parse_dimacs(record["dimacs"], f"the formula {certificate['formula']}")
+    if clauses != expected:
+        if len(clauses) != len(expected):
+            raise ValueError(f"{node['id']}: {certificate['dimacs']} has {len(clauses)} clauses, "
+                             f"but {certificate['formula']} has {len(expected)}")
+        index = next(i for i, (a, b) in enumerate(zip(clauses, expected)) if a != b)
+        raise ValueError(f"{node['id']}: clause {index + 1} of {certificate['dimacs']} is {list(clauses[index])}, "
+                         f"but in {certificate['formula']} it is {list(expected[index])}")
+    result = {
+        "formula": certificate["formula"],
+        "format": certificate["format"],
+        "dimacs": {"path": certificate["dimacs"], "sha256": sha256(data),
+                   "variables": variables, "clauses": len(clauses)},
+    }
+    if "proof" in certificate:
+        result["proof"] = {"path": certificate["proof"], "sha256": sha256((base / certificate["proof"]).read_bytes())}
+    return result
 
 
 def components(graph):
@@ -277,6 +323,74 @@ def fingerprints(constants, pins):
     return hashes
 
 
+def source_text(info, paths, cache):
+    """Return the source of a declaration, including its documentation."""
+    location = info["range"]
+    module = info["module"]
+    if location is None or module not in paths:
+        return None
+    if module not in cache:
+        cache[module] = Path(paths[module]).read_text(encoding="utf-8").splitlines(keepends=True)
+    lines = cache[module][location["line"] - 1:location["end_line"]]
+    if not lines:
+        return None
+    if len(lines) == 1:
+        return lines[0][location["column"]:location["end_column"]]
+    return "".join([lines[0][location["column"]:], *lines[1:-1], lines[-1][:location["end_column"]]])
+
+
+def declaration_entries(compiled, hashes, statements):
+    """Group local declarations by the source declaration that produced them.
+
+    Theorems are shown by their signatures alone, and every other declaration
+    by its source text. An entry is marked for review when some statement of
+    the graph depends on it, as opposed to appearing only in lemma statements.
+    """
+    owners = {record["name"]: record for record in compiled["owners"]}
+    local = {record["name"]: record for record in compiled["constants"] if "content" in record}
+    pinned = {record["name"]: record["origin"] for record in compiled["constants"] if "origin" in record}
+    paths = {record["module"]: record["path"] for record in compiled["sources"]}
+    members = defaultdict(list)
+    for name, record in local.items():
+        members[record["owner"]].append(name)
+
+    reviewed, pending = set(), [name for name in statements if name in local]
+    while pending:
+        name = pending.pop()
+        if name not in reviewed:
+            reviewed.add(name)
+            pending.extend(ref for ref in local[name]["references"] if ref in local)
+
+    cache, entries = {}, {}
+    for owner, names in sorted(members.items()):
+        info = owners[owner]
+        refs = {ref for name in names for ref in local[name]["references"]}
+        text = None if info["kind"] == "theorem" else source_text(info, paths, cache)
+        entries[owner] = {
+            "name": owner,
+            "display_name": info["display_name"],
+            "private": info["private"],
+            "kind": info["kind"],
+            "module": info["module"],
+            "line": info["range"]["line"] if info["range"] else None,
+            "doc": info["doc"],
+            "signature": info["signature"],
+            "source": text,
+            "sha256": hashes[owner] if owner in hashes else sha256(canonical(sorted(hashes[n] for n in names))),
+            "review": any(name in reviewed for name in names),
+            "uses": sorted({local[ref]["owner"] for ref in refs if ref in local} - {owner}),
+            "external": [{"name": ref, "origin": pinned[ref]}
+                         for ref in sorted(ref for ref in refs if ref in pinned and not INTERNAL_NAME.search(ref))],
+        }
+    used_by = defaultdict(set)
+    for owner, entry in entries.items():
+        for use in entry["uses"]:
+            used_by[use].add(owner)
+    for owner, entry in entries.items():
+        entry["used_by"] = sorted(used_by[owner])
+    return entries, {name: record["owner"] for name, record in local.items()}
+
+
 def build_record(config, manifest_hash, compiled, project, exporter, toolchain, packages):
     lakefiles = {path.name: sha256(path.read_bytes())
                  for path in (project / "lakefile.lean", project / "lakefile.toml") if path.is_file()}
@@ -295,6 +409,11 @@ def build_record(config, manifest_hash, compiled, project, exporter, toolchain, 
         "modules": config["lean"]["modules"],
         "allowed_axioms": sorted(set(config["lean"].get("allowed_axioms", DEFAULT_AXIOMS)) - {"sorryAx"}),
     }
+
+
+def neighbors(references, name):
+    refs = references[name]
+    return sorted(set(refs["value_references"]) | set(refs["type_references"]))
 
 
 def proof_edges(nodes, references):
@@ -318,136 +437,159 @@ def proof_edges(nodes, references):
                 evidence.update(path[:-1])
                 edges.append(dict(source=by_witness[name], target=target, kind="proof", path=path))
                 continue
-            refs = references[name]
-            neighbors = sorted(set(refs["value_references"]) | set(refs["type_references"]))
-            queue.extend((neighbor, name) for neighbor in neighbors if neighbor not in parents)
+            queue.extend((neighbor, name) for neighbor in neighbors(references, name) if neighbor not in parents)
     return edges, {name: references[name] for name in sorted(evidence)}
 
 
-def open_premises(nodes):
-    """Map each node with a witness to the nodes without one that it rests on."""
+def proof_lemmas(witness, witnesses, references, lemmas):
+    """Return the lemmas that a witness's proof uses before reaching another witness."""
+    seen, found = {witness}, set()
+    queue = deque(references[witness]["value_references"])
+    while queue:
+        name = queue.popleft()
+        if name in seen:
+            continue
+        seen.add(name)
+        if name in witnesses:
+            continue
+        if name in lemmas:
+            found.add(name)
+        queue.extend(neighbors(references, name))
+    return sorted(found)
+
+
+def rests_on(nodes):
+    """Map each node with a witness to the open and certified nodes it rests on."""
     by_id = {node["id"]: node for node in nodes}
     result = {}
 
-    def visit(claim_id, trail):
-        if claim_id in result:
-            return result[claim_id]
-        if claim_id in trail:
-            cycle = trail[trail.index(claim_id):] + [claim_id]
+    def visit(node_id, trail):
+        if node_id in result:
+            return result[node_id]
+        if node_id in trail:
+            cycle = trail[trail.index(node_id):] + [node_id]
             raise ValueError(f"Statement nodes assume each other in a cycle: {' -> '.join(cycle)}")
-        found = set()
-        for premise in by_id[claim_id]["premises"]:
-            found |= visit(premise, trail + [claim_id]) if by_id[premise]["witness"] else {premise}
-        result[claim_id] = found
-        return found
+        found_open, found_certified = set(), set()
+        for premise in by_id[node_id]["premises"]:
+            if by_id[premise]["witness"]:
+                premise_open, premise_certified = visit(premise, trail + [node_id])
+                found_open |= premise_open
+                found_certified |= premise_certified
+            elif by_id[premise]["certificate"] is not None:
+                found_certified.add(premise)
+            else:
+                found_open.add(premise)
+        result[node_id] = (found_open, found_certified)
+        return result[node_id]
 
     for node in nodes:
-        visit(node["id"], [])
-    return {claim_id: sorted(found) for claim_id, found in result.items() if by_id[claim_id]["witness"]}
+        if node["witness"]:
+            visit(node["id"], [])
+    return {node_id: (sorted(found_open), sorted(certified)) for node_id, (found_open, certified) in result.items()
+            if by_id[node_id]["witness"]}
 
 
-def check_hypotheses(claim, record, statements):
+def check_hypotheses(node, record, statements):
     """Require every assumed proposition to be a node or a listed hypothesis."""
-    declared = set(claim.get("hypotheses", []))
+    declared = set(node.get("hypotheses", []))
     assumed = set(record["hypothesis_propositions"]) - statements.keys()
     undeclared = sorted(assumed - declared)
     if undeclared:
-        raise ValueError(f"{claim['id']} assumes {', '.join(undeclared)}, which no statement node states; "
+        raise ValueError(f"{node['id']} assumes {', '.join(undeclared)}, which no statement node states; "
                          "add a node for each, or list them in hypotheses")
     claimed = sorted(declared & statements.keys())
     if claimed:
-        raise ValueError(f"{claim['id']} lists the node statements {', '.join(claimed)} in hypotheses")
+        raise ValueError(f"{node['id']} lists the node statements {', '.join(claimed)} in hypotheses")
     unused = sorted(declared - assumed)
     if unused:
-        raise ValueError(f"{claim['id']} lists hypotheses {', '.join(unused)} that its statement does not assume")
+        raise ValueError(f"{node['id']} lists hypotheses {', '.join(unused)} that its statement does not assume")
 
 
-def make_graph(config, compiled, build, pins):
+def make_graph(config, compiled, build, pins, base):
     allowed = set(build["allowed_axioms"])
     metadata = {record["id"]: record for record in compiled["nodes"]}
     statements = {record["statement"]: record["id"] for record in metadata.values()}
     if len(statements) != len(metadata):
         raise ValueError("Each statement node must name a different compiled statement")
-    witnesses = [record["witness"] for record in metadata.values() if record["witness"]]
-    if len(witnesses) != len(set(witnesses)):
-        raise ValueError("Each witness must belong to one statement node")
+    witnesses = {record["witness"] for record in metadata.values() if record["witness"]}
     hashes = fingerprints(compiled["constants"], pins)
-
-    nodes = []
-    premise_edges = []
-    for claim in config["nodes"]:
-        claim_id = claim["id"]
-        record = metadata[claim_id]
-        axioms = sorted(set(record["axioms"]))
-        unexpected = sorted(set(axioms) - allowed)
-        if unexpected:
-            raise ValueError(f"{claim_id} uses disallowed axioms {', '.join(unexpected)}")
-        check_hypotheses(claim, record, statements)
-        premises = sorted({statements[name] for name in record["hypothesis_references"]
-                           if name in statements} - {claim_id})
-        premise_edges.extend(dict(source=premise, target=claim_id, kind="premise") for premise in premises)
-        nodes.append({
-            "id": claim_id,
-            "title": claim["title"],
-            "statement": record["statement"],
-            "statement_type": record["statement_type"],
-            "statement_module": record["statement_module"],
-            "statement_sha256": hashes[record["statement"]],
-            "witness": record["witness"],
-            "witness_type": record["witness_type"],
-            "witness_module": record["witness_module"],
-            "axioms": axioms,
-            "premises": premises,
-            "hypotheses": sorted(claim.get("hypotheses", [])),
-            "sources": claim.get("sources", []),
-            "catalogue": claim.get("catalogue", []),
-        })
-
-    unresolved = open_premises(nodes)
-    for node in nodes:
-        if node["witness"] is None:
-            node["status"] = "open"
-        else:
-            node["open_premises"] = unresolved[node["id"]]
-            node["status"] = "conditional" if node["open_premises"] else "proved"
-
+    entries, owner_of = declaration_entries(compiled, hashes, statements)
     references = {
         record["name"]: {
             kind: sorted(set(record[kind])) for kind in ("value_references", "type_references")
         }
         for record in compiled["declarations"]
     }
+    lemma_names = set(compiled["lemmas"]) - witnesses
+
+    def reachable(start):
+        found, pending = set(), [start]
+        while pending:
+            name = pending.pop()
+            if name in entries and name not in found:
+                found.add(name)
+                pending.extend(entries[name]["uses"])
+        return found
+
+    nodes = []
+    premise_edges = []
+    for spec in config["nodes"]:
+        node_id = spec["id"]
+        record = metadata[node_id]
+        axioms = sorted(set(record["axioms"]))
+        unexpected = sorted(set(axioms) - allowed)
+        if unexpected:
+            raise ValueError(f"{node_id} uses disallowed axioms {', '.join(unexpected)}")
+        check_hypotheses(spec, record, statements)
+        premises = sorted({statements[name] for name in record["hypothesis_references"]
+                           if name in statements} - {node_id})
+        premise_edges.extend(dict(source=premise, target=node_id, kind="premise") for premise in premises)
+        statement_entry = owner_of.get(record["statement"])
+        node = {
+            "id": node_id,
+            "title": spec["title"],
+            "statement": record["statement"],
+            "statement_type": record["statement_type"],
+            "statement_module": record["statement_module"],
+            "statement_sha256": hashes[record["statement"]],
+            "statement_declaration": statement_entry,
+            "review_declarations": sorted(name for name in reachable(statement_entry) if entries[name]["review"])
+            if statement_entry else [],
+            "witness": record["witness"],
+            "witness_type": record["witness_type"],
+            "witness_module": record["witness_module"],
+            "certificate": check_certificate(spec, record, base) if "certificate" in spec else None,
+            "lemmas": proof_lemmas(record["witness"], witnesses, references, lemma_names)
+            if record["witness"] else [],
+            "axioms": axioms,
+            "premises": premises,
+            "hypotheses": sorted(spec.get("hypotheses", [])),
+            "sources": spec.get("sources", []),
+            "catalogue": spec.get("catalogue", []),
+        }
+        nodes.append(node)
+
+    resting = rests_on(nodes)
+    for node in nodes:
+        if node["certificate"] is not None:
+            node["status"] = "certified"
+        elif node["witness"] is None:
+            node["status"] = "open"
+        else:
+            node["open_premises"], node["certificates"] = resting[node["id"]]
+            node["status"] = ("conditional" if node["open_premises"]
+                              else "certified" if node["certificates"] else "proved")
+
     edges, evidence = proof_edges(nodes, references)
-    graph = {
+    return {
         "schema_version": 1,
         "title": config["title"],
         "build": build,
         "nodes": nodes,
         "edges": sorted(edges + premise_edges, key=lambda edge: (edge["source"], edge["target"], edge["kind"])),
         "reference_evidence": evidence,
+        "declarations": entries,
     }
-    if "verification" in config:
-        graph["catalogue"] = catalogue_section(config["verification"], nodes)
-    return graph
-
-
-def catalogue_section(verification, nodes):
-    """Describe each linked catalogue record as a target of the verification."""
-    targets = []
-    for node in nodes:
-        for target in node["catalogue"]:
-            targets.append((catalogue_target(target, "target"), {
-                **target,
-                "node": node["id"],
-                "declaration": node["witness"],
-                "formal_statement": node["statement_type"],
-                "statement": node["statement"],
-                "statement_sha256": node["statement_sha256"],
-                "status": node["status"],
-                "open_premises": node["open_premises"],
-                "observed_axioms": node["axioms"],
-            }))
-    return {"verification": verification, "targets": [target for _, target in sorted(targets)]}
 
 
 def artifacts(graph):
@@ -499,7 +641,7 @@ def build_graph(manifest, lake="lake"):
     pins = {origin: rev for origin, (rev, _) in pinned.items()}
     pins["lean"] = compiled["lean_githash"]
     build = build_record(config, manifest_hash, compiled, project, exporter, toolchain, packages)
-    return make_graph(config, compiled, build, pins)
+    return make_graph(config, compiled, build, pins, manifest.parent)
 
 
 def main():

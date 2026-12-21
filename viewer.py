@@ -1,10 +1,22 @@
-"""Render the portable graph and its declaration details for offline viewing."""
+"""Render a review graph as a drawing and a self-contained page."""
 
 from collections import defaultdict
+import hashlib
 from html import escape
 import json
 from pathlib import Path
 from textwrap import fill
+from urllib.parse import quote
+
+
+COLORS = {
+    "proved": ("#e8f4ed", "#44815e"),
+    "certified": ("#e6f0fa", "#2f6690"),
+    "conditional": ("#fff3d9", "#966919"),
+    "open": ("#f4f5f8", "#66758a"),
+}
+# origins whose declarations appear in the Mathlib documentation
+DOCUMENTED_ORIGINS = {"lean", "package:mathlib", "package:batteries"}
 
 
 def render_dot(graph):
@@ -14,14 +26,13 @@ def render_dot(graph):
         '  node [shape=box, fontname="sans-serif", margin="0.18,0.12"]',
         '  edge [color="#526174", arrowsize=0.72]',
     ]
-    colors = {"proved": ("#e8f4ed", "#44815e"), "conditional": ("#fff3d9", "#966919"), "open": ("#f4f5f8", "#66758a")}
     for node in graph["nodes"]:
         node_id = node["id"]
         status = node["status"]
         label = fill(node["title"], width=29)
         if status != "proved":
             label += "\n" + status.capitalize()
-        background, border = colors[status]
+        background, border = COLORS[status]
         attributes = {
             "label": label,
             "href": f"dependency_graph.html#node-{node_id}",
@@ -38,38 +49,72 @@ def render_dot(graph):
     return "\n".join([*lines, "}", ""])
 
 
-def render_node(node, incoming, titles):
+def anchor(name):
+    return "decl-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+
+
+def declaration_link(entries, name):
+    return f'<a href="#{anchor(name)}"><code>{escape(entries[name]["display_name"])}</code></a>'
+
+
+def node_links(titles, ids):
+    return ", ".join(f'<a href="#node-{node_id}">{titles[node_id]}</a>' for node_id in ids)
+
+
+def link_list(entries, names):
+    return "<ul class=\"names\">" + "".join(f"<li>{declaration_link(entries, name)}</li>" for name in names) + "</ul>"
+
+
+def render_certificate(certificate):
+    dimacs = certificate["dimacs"]
+    parts = [
+        f'<p>Certificate in <code>{escape(certificate["format"])}</code> format for the formula '
+        f'<code>{escape(certificate["formula"])}</code></p>',
+        f'<p><small>CNF file <code>{escape(dimacs["path"])}</code>, {dimacs["variables"]} variables and '
+        f'{dimacs["clauses"]} clauses, SHA-256 <code>{escape(dimacs["sha256"])}</code></small></p>',
+    ]
+    if "proof" in certificate:
+        proof = certificate["proof"]
+        parts.append(f'<p><small>Proof file <code>{escape(proof["path"])}</code>, '
+                     f'SHA-256 <code>{escape(proof["sha256"])}</code></small></p>')
+    return parts
+
+
+def render_node(node, incoming, titles, entries):
     node_id = node["id"]
     status = node["status"]
-    title = escape(node["title"])
-    statement_name = escape(node["statement"])
-    statement_module = escape(node["statement_module"])
     parts = [
         f'<article id="node-{node_id}" class="statement">',
-        f'<header><h3>{title}</h3><span class="status {status}">{status.capitalize()}</span></header>',
-        f'<p><code>{statement_name}</code> <small>in <code>{statement_module}</code></small></p>',
-        f'<pre>{escape(node["statement_type"])}</pre>',
-        f'<p><small>Statement fingerprint <code>{escape(node["statement_sha256"])}</code></small></p>',
+        f'<header><h3>{escape(node["title"])}</h3><span class="status {status}">{status.capitalize()}</span></header>',
+        f'<p><code>{escape(node["statement"])}</code> <small>in <code>{escape(node["statement_module"])}</code></small></p>',
     ]
+    entry = entries.get(node["statement_declaration"] or "")
+    if entry and entry["source"]:
+        parts.append(f'<pre>{escape(entry["source"])}</pre>')
+        parts.append(f'<details><summary>Statement as Lean elaborates it</summary>'
+                     f'<pre>{escape(node["statement_type"])}</pre></details>')
+    else:
+        parts.append(f'<pre>{escape(node["statement_type"])}</pre>')
+    parts.append(f'<p><small>Statement fingerprint <code>{escape(node["statement_sha256"])}</code></small></p>')
     if node.get("open_premises"):
-        links = ", ".join(f'<a href="#node-{premise}">{titles[premise]}</a>' for premise in node["open_premises"])
-        parts.append(f"<p>Conditional on the open statement nodes {links}</p>")
+        parts.append(f"<p>Conditional on the open statement nodes {node_links(titles, node['open_premises'])}</p>")
+    if node.get("certificates"):
+        parts.append(f"<p>Rests on the certificates of {node_links(titles, node['certificates'])}</p>")
     if node["hypotheses"]:
         names = ", ".join(f"<code>{escape(name)}</code>" for name in node["hypotheses"])
         parts.append(f"<p>Ordinary hypotheses {names}</p>")
     if node["witness"]:
-        witness = escape(node["witness"])
-        module = escape(node["witness_module"])
-        parts.append(f'<p>Witness <code>{witness}</code> <small>in <code>{module}</code></small></p>')
-        parts.append(f'<details><summary>Compiled witness type</summary><pre>{escape(node["witness_type"])}</pre></details>')
+        parts.append(f'<p>Witness <code>{escape(node["witness"])}</code> '
+                     f'<small>in <code>{escape(node["witness_module"])}</code></small></p>')
+    if node["certificate"]:
+        parts.extend(render_certificate(node["certificate"]))
     if node["axioms"]:
         axioms = ", ".join(f"<code>{escape(axiom)}</code>" for axiom in node["axioms"])
         parts.append(f"<p>Axioms {axioms}</p>")
     if node["catalogue"]:
-        records = ", ".join(f"{kind} <code>{escape(record)}</code>"
-                            for target in node["catalogue"] for kind, record in target.items())
-        parts.append(f"<p>Open TANUKI {records}</p>")
-    if node.get("sources"):
+        records = ", ".join(f"<code>{escape(record)}</code>" for record in node["catalogue"])
+        parts.append(f"<p>Open TANUKI records {records}</p>")
+    if node["sources"]:
         parts.append("<ul aria-label=\"Sources\">")
         for source in node["sources"]:
             label = escape(source["label"])
@@ -77,13 +122,18 @@ def render_node(node, incoming, titles):
                 label = f'<a href="{escape(source["url"])}">{label}</a>'
             parts.append(f"<li>{label}</li>")
         parts.append("</ul>")
+    if node["review_declarations"]:
+        parts.append(f'<details><summary>Declarations to review ({len(node["review_declarations"])})</summary>'
+                     f'{link_list(entries, node["review_declarations"])}</details>')
+    if node["lemmas"]:
+        parts.append(f'<details><summary>Lemmas in the proof ({len(node["lemmas"])})</summary>'
+                     f'{link_list(entries, node["lemmas"])}</details>')
     if incoming:
         parts.append("<h4>Dependencies</h4><ul>")
         for edge in incoming:
-            source = edge["source"]
-            link = f'<a href="#node-{source}">{titles[source]}</a>'
+            link = f'<a href="#node-{edge["source"]}">{titles[edge["source"]]}</a>'
             if edge["kind"] == "premise":
-                parts.append(f"<li>{link} <small>mentioned in a hypothesis</small></li>")
+                parts.append(f"<li>{link} <small>assumed in a hypothesis</small></li>")
             else:
                 steps = "".join(f'<li><code>{escape(name)}</code></li>' for name in edge["path"])
                 parts.append(f"<li>{link}<details><summary>Compiled reference path</summary><ol>{steps}</ol></details></li>")
@@ -91,17 +141,57 @@ def render_node(node, incoming, titles):
     return "\n".join([*parts, "</article>"])
 
 
+def render_external(external):
+    items = []
+    for item in external:
+        name = escape(item["name"])
+        if item["origin"] in DOCUMENTED_ORIGINS:
+            url = f'https://leanprover-community.github.io/mathlib4_docs/find/?pattern={quote(item["name"])}#doc'
+            items.append(f'<li><a href="{escape(url)}"><code>{name}</code></a></li>')
+        else:
+            items.append(f'<li><code>{name}</code> <small>from {escape(item["origin"])}</small></li>')
+    return f'<details><summary>Library declarations used ({len(external)})</summary><ul class="names">{"".join(items)}</ul></details>'
+
+
+def render_declaration(entry, entries):
+    location = escape(entry["module"] or "")
+    if entry["line"]:
+        location += f", line {entry['line']}"
+    kind = escape(entry["kind"]) + (" (private)" if entry["private"] else "")
+    parts = [
+        f'<article id="{anchor(entry["name"])}" class="declaration">',
+        f'<header><h3><code>{escape(entry["display_name"])}</code></h3><span class="kind">{kind}</span></header>',
+        f'<p><small>{location}</small></p>',
+    ]
+    if entry["source"]:
+        parts.append(f'<pre>{escape(entry["source"])}</pre>')
+    else:
+        if entry["doc"]:
+            parts.append(f'<p>{escape(entry["doc"].strip())}</p>')
+        parts.append(f'<pre>{escape(entry["signature"])}</pre>')
+    parts.append(f'<p><small>Fingerprint <code>{escape(entry["sha256"])}</code></small></p>')
+    if entry["uses"]:
+        parts.append(f'<p>Uses</p>{link_list(entries, entry["uses"])}')
+    if entry["used_by"]:
+        parts.append(f'<details><summary>Used by ({len(entry["used_by"])})</summary>'
+                     f'{link_list(entries, entry["used_by"])}</details>')
+    if entry["external"]:
+        parts.append(render_external(entry["external"]))
+    return "\n".join([*parts, "</article>"])
+
+
 def render_html(graph, svg):
     titles = {node["id"]: escape(node["title"]) for node in graph["nodes"]}
+    entries = graph["declarations"]
     incoming = defaultdict(list)
     for edge in graph["edges"]:
         incoming[edge["target"]].append(edge)
-    statements = "\n".join(render_node(node, incoming[node["id"]], titles) for node in graph["nodes"])
+    statements = "\n".join(render_node(node, incoming[node["id"]], titles, entries) for node in graph["nodes"])
+    order = sorted(entries.values(), key=lambda entry: (entry["module"] or "", entry["line"] or 0, entry["name"]))
+    reviewed = "\n".join(render_declaration(entry, entries) for entry in order if entry["review"])
+    context = "\n".join(render_declaration(entry, entries) for entry in order if not entry["review"])
     title = escape(graph["title"])
     lean_version = escape(graph["build"]["lean_version"])
-    verification = ""
-    if "catalogue" in graph:
-        verification = f' · Open TANUKI verification <code>{escape(graph["catalogue"]["verification"])}</code>'
     styles = Path(__file__).with_name("viewer.css").read_text(encoding="utf-8")
     diagram = svg[svg.index("<svg"):]
     return f"""<!doctype html>
@@ -116,22 +206,33 @@ def render_html(graph, svg):
   <main>
     <header class="overview">
       <h1>{title}</h1>
-      <p>{len(titles)} statement nodes · {len(graph['edges'])} edges · Lean {lean_version}{verification}</p>
-      <nav aria-label="Graph exports">
+      <p>{len(titles)} statement nodes · {len(entries)} declarations · Lean {lean_version}</p>
+      <nav aria-label="Sections and exports">
         <a href="#nodes">Statement nodes</a>
+        <a href="#review">Declarations to review</a>
+        <a href="#context">Lemmas and context</a>
         <a href="dependency_graph.json">JSON</a>
-        <a href="dependency_graph.dot">DOT</a>
         <a href="dependency_graph.svg">SVG</a>
       </nav>
     </header>
     <section aria-labelledby="graph-title">
       <h2 id="graph-title">Dependency graph</h2>
-      <p>Arrows point from prerequisite to dependent. Dashed arrows mark references in hypotheses.</p>
+      <p>Arrows point from prerequisite to dependent. Dashed arrows mark statements assumed in hypotheses.</p>
       <div class="diagram" role="region" aria-label="Proof graph" tabindex="0">{diagram}</div>
     </section>
     <section aria-labelledby="nodes">
       <h2 id="nodes">Statement nodes</h2>
       {statements}
+    </section>
+    <section aria-labelledby="review">
+      <h2 id="review">Declarations to review</h2>
+      <p>These declarations determine what the statements mean, so together they are everything that must be compared with the sources.</p>
+      {reviewed}
+    </section>
+    <section aria-labelledby="context">
+      <h2 id="context">Lemmas and context</h2>
+      <p>These are the statements of lemmas used in the proofs and the declarations they mention, shown to make the proofs readable at a high level.</p>
+      {context}
     </section>
   </main>
 </body>

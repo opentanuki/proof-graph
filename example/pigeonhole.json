@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "title": "Three pigeons in two holes",
+  "lean": {
+    "modules": ["PigeonholeExample.Specs", "PigeonholeExample.Proofs"]
+  },
+  "nodes": [
+    {
+      "id": "pigeonhole-unsat",
+      "title": "The pigeonhole formula is unsatisfiable",
+      "statement": "PigeonholeExample.Statements.PigeonholeUnsat",
+      "certificate": {
+        "formula": "PigeonholeExample.pigeonhole",
+        "dimacs": "sat/pigeonhole.cnf",
+        "format": "lrat",
+        "proof": "sat/pigeonhole.lrat"
+      }
+    },
+    {
+      "id": "no-injection",
+      "title": "No map from three elements to two is injective",
+      "statement": "PigeonholeExample.Statements.NoInjection",
+      "witness": "PigeonholeExample.Proofs.no_injection"
+    }
+  ]
+}

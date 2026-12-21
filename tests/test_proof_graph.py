@@ -1,4 +1,4 @@
-"""Tests for manifest checks, claim status, fingerprints, and Lean exports."""
+"""Tests for manifest checks, status, fingerprints, certificates, and Lean exports."""
 
 import json
 from pathlib import Path
@@ -33,34 +33,27 @@ def load(config):
         return proof_graph.load_manifest(path)[0]
 
 
-def node(claim_id, witness=True, premises=()):
-    return {"id": claim_id, "witness": f"w.{claim_id}" if witness else None, "premises": list(premises)}
+def node(node_id, kind="witness", premises=()):
+    return {"id": node_id, "witness": f"w.{node_id}" if kind == "witness" else None,
+            "certificate": {} if kind == "certificate" else None, "premises": list(premises)}
 
 
 class ManifestTests(unittest.TestCase):
-    def test_catalogue_links_use_verification_target_ids(self):
-        claim = {"id": "a", "title": "A", "statement": "Test.A", "witness": "Test.a"}
-        for target in ({"result": "R000001"}, {"algorithm": "A1000000"}, {"circuit": "C000002"}):
-            load(manifest(verification="V000001", nodes=[{**claim, "catalogue": [target]}]))
-        for target in ({"result": "R0000001"}, {"map": "M000001"}, {"result": "R1"},
-                       {"result": "R000001", "circuit": "C000001"}):
-            with self.assertRaises(ValueError):
-                load(manifest(verification="V000001", nodes=[{**claim, "catalogue": [target]}]))
+    def test_catalogue_links_use_catalogue_identifiers(self):
+        base = {"id": "a", "title": "A", "statement": "Test.A"}
+        load(manifest(nodes=[{**base, "catalogue": ["R000001", "M000001", "MOD000001", "A1000000"]}]))
+        for record in ("R0000001", "X000001", "R1", "MODX00001"):
+            with self.assertRaisesRegex(ValueError, "catalogue identifiers"):
+                load(manifest(nodes=[{**base, "catalogue": [record]}]))
 
-    def test_catalogue_links_need_a_verification_and_a_witness(self):
-        claim = {"id": "a", "title": "A", "statement": "Test.A", "catalogue": [{"result": "R000001"}]}
-        with self.assertRaisesRegex(ValueError, "verification"):
-            load(manifest(nodes=[{**claim, "witness": "Test.a"}]))
-        with self.assertRaisesRegex(ValueError, "no witness"):
-            load(manifest(verification="V000001", nodes=[claim]))
-        with self.assertRaisesRegex(ValueError, "verification ID"):
-            load(manifest(verification="P000001"))
-
-    def test_a_catalogue_record_belongs_to_one_claim(self):
-        claims = [{"id": name, "title": name, "statement": f"Test.{name}", "witness": f"Test.w{name}",
-                   "catalogue": [{"result": "R000001"}]} for name in ("a", "b")]
-        with self.assertRaisesRegex(ValueError, "one statement node"):
-            load(manifest(verification="V000001", nodes=claims))
+    def test_certificates_replace_witnesses(self):
+        certificate = {"formula": "Test.f", "dimacs": "f.cnf", "format": "lrat"}
+        base = {"id": "a", "title": "A", "statement": "Test.A"}
+        load(manifest(nodes=[{**base, "certificate": certificate}]))
+        with self.assertRaisesRegex(ValueError, "both a witness and a certificate"):
+            load(manifest(nodes=[{**base, "witness": "Test.a", "certificate": certificate}]))
+        with self.assertRaisesRegex(ValueError, "format"):
+            load(manifest(nodes=[{**base, "certificate": {**certificate, "format": "LRAT proof"}}]))
 
     def test_untested_lean_versions_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "not been tested"):
@@ -69,16 +62,21 @@ class ManifestTests(unittest.TestCase):
 
 class StatusTests(unittest.TestCase):
     def test_open_premises_propagate_through_proved_implications(self):
-        nodes = [node("a", witness=False), node("b", premises=["a"]), node("c", premises=["b"])]
-        self.assertEqual(proof_graph.open_premises(nodes), {"b": ["a"], "c": ["a"]})
+        nodes = [node("a", kind="open"), node("b", premises=["a"]), node("c", premises=["b"])]
+        self.assertEqual(proof_graph.rests_on(nodes), {"b": (["a"], []), "c": (["a"], [])})
         nodes[0]["witness"] = "w.a"
-        self.assertEqual(proof_graph.open_premises(nodes), {"a": [], "b": [], "c": []})
+        self.assertEqual(proof_graph.rests_on(nodes), {"a": ([], []), "b": ([], []), "c": ([], [])})
 
-    def test_witnessed_claims_cannot_assume_each_other(self):
+    def test_certificates_propagate_like_premises(self):
+        nodes = [node("sat", kind="certificate"), node("open", kind="open"),
+                 node("b", premises=["sat"]), node("c", premises=["b", "open"])]
+        self.assertEqual(proof_graph.rests_on(nodes), {"b": ([], ["sat"]), "c": (["open"], ["sat"])})
+
+    def test_witnessed_nodes_cannot_assume_each_other(self):
         with self.assertRaisesRegex(ValueError, "cycle"):
-            proof_graph.open_premises([node("a", premises=["b"]), node("b", premises=["a"])])
+            proof_graph.rests_on([node("a", premises=["b"]), node("b", premises=["a"])])
 
-    def test_assumed_propositions_must_be_claims_or_listed_hypotheses(self):
+    def test_assumed_propositions_must_be_nodes_or_listed_hypotheses(self):
         statements = {"Test.A": "a"}
         record = {"hypothesis_propositions": ["Test.A", "Test.P"]}
         proof_graph.check_hypotheses({"id": "b", "hypotheses": ["Test.P"]}, record, statements)
@@ -88,6 +86,18 @@ class StatusTests(unittest.TestCase):
             proof_graph.check_hypotheses({"id": "b", "hypotheses": ["Test.P", "Test.Q"]}, record, statements)
         with self.assertRaisesRegex(ValueError, "node statements"):
             proof_graph.check_hypotheses({"id": "b", "hypotheses": ["Test.P", "Test.A"]}, record, statements)
+
+
+class DimacsTests(unittest.TestCase):
+    def test_comments_and_line_breaks_do_not_matter(self):
+        text = "c example\np cnf 3 2\n1 -2\n0 2 3 0\n"
+        self.assertEqual(proof_graph.parse_dimacs(text, "f"), (3, [(1, -2), (2, 3)]))
+
+    def test_malformed_files_are_rejected(self):
+        for text, message in (("1 2 0\n", "before its problem line"), ("p cnf 2 1\n1 3 0\n", "beyond"),
+                              ("p cnf 2 2\n1 2 0\n", "declares 2 clauses"), ("p cnf 2 1\n1 2\n", "inside a clause")):
+            with self.assertRaisesRegex(ValueError, message):
+                proof_graph.parse_dimacs(text, "f")
 
 
 class FingerprintTests(unittest.TestCase):
@@ -191,17 +201,29 @@ class LeanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "QuaternionExample.IsZero"):
             self.build()
 
-    def test_catalogue_section_matches_the_nodes(self):
-        def link(config):
-            config["verification"] = "V000001"
-            config["nodes"][2]["catalogue"] = [{"result": "R000002"}]
-            config["nodes"][5]["catalogue"] = [{"result": "R000001"}]
-        self.edit_manifest(link)
+    def test_declarations_show_definitions_and_lemma_signatures(self):
         graph, nodes = self.build()
-        targets = graph["catalogue"]["targets"]
-        self.assertEqual([target["result"] for target in targets], ["R000001", "R000002"])
-        self.assertEqual(targets[0]["status"], "conditional")
-        self.assertEqual(targets[1]["statement_sha256"], nodes["zero-products"]["statement_sha256"])
+        entries = graph["declarations"]
+        self.assertIn("def mul (x y : Quaternion) : Quaternion :=", entries["QuaternionExample.mul"]["source"])
+        self.assertEqual(nodes["left-absorbing"]["review_declarations"], [
+            "QuaternionExample.IsZero", "QuaternionExample.Quaternion", "QuaternionExample.Statements.LeftAbsorbing",
+            "QuaternionExample.mul", "QuaternionExample.zero"])
+        lemma = "_private.QuaternionExample.Proofs.0.QuaternionExample.Proofs.combine_zero_products"
+        self.assertEqual(nodes["zero-products"]["lemmas"], [lemma])
+        self.assertIsNone(entries[lemma]["source"])
+        self.assertFalse(entries[lemma]["review"])
+        self.assertEqual(entries[lemma]["display_name"], "QuaternionExample.Proofs.combine_zero_products")
+
+    def test_certificates_match_their_formulas(self):
+        self.manifest = self.project / "pigeonhole.json"
+        _, nodes = self.build()
+        self.assertEqual(nodes["pigeonhole-unsat"]["status"], "certified")
+        self.assertEqual(nodes["no-injection"]["status"], "certified")
+        self.assertEqual(nodes["no-injection"]["certificates"], ["pigeonhole-unsat"])
+        self.assertIn("PigeonholeExample.seat", nodes["no-injection"]["review_declarations"])
+        self.edit("sat/pigeonhole.cnf", "-2 -4 0", "-2 -3 0")
+        with self.assertRaisesRegex(ValueError, "clause 7"):
+            self.build()
 
     def test_every_tested_toolchain_that_is_installed(self):
         tested = json.loads((ROOT / "lean/versions.json").read_text(encoding="utf-8"))
