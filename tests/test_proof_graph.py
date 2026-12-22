@@ -14,6 +14,9 @@ sys.path.insert(0, str(ROOT))
 
 import proof_graph  # noqa: E402
 
+# bounds on the Lean builds of the example, which need far less than this
+LIMITS = proof_graph.Limits(jobs=2, memory_gib=16)
+
 
 def manifest(**overrides):
     config = {
@@ -151,7 +154,7 @@ class LeanTests(unittest.TestCase):
         self.manifest = self.project / "proof-graph.json"
 
     def build(self, prebuilt=None):
-        graph = proof_graph.build_graph(self.manifest, prebuilt=prebuilt)
+        graph = proof_graph.build_graph(self.manifest, prebuilt=prebuilt, limits=LIMITS)
         return graph, {item["id"]: item for item in graph["nodes"]}
 
     def edit(self, path, old, new):

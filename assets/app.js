@@ -8,10 +8,11 @@
   const $ = s => document.querySelector(s);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
   const md = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
-  const hash = () => new URLSearchParams(location.hash.slice(1));
+  // the same fragments select a node or declaration with or without JavaScript
+  const fragment = prefix => location.hash.startsWith("#" + prefix) ? decodeURIComponent(location.hash.slice(prefix.length + 1)) : null;
   // pages opened from disk may refuse history updates, which only affect the address bar
-  const setHash = (key, value) => { try { history.replaceState(null, "", "#" + key + "=" + encodeURIComponent(value)); } catch (error) {} };
-  const catalogLink = name => `statements.html#decl=${encodeURIComponent(name)}`;
+  const setHash = (prefix, value) => { try { history.replaceState(null, "", "#" + prefix + encodeURIComponent(value)); } catch (error) {} };
+  const catalogLink = name => `statements.html#decl-${encodeURIComponent(name)}`;
   const entry = name => declarations[name] || lemmas[name];
   const statusLabel = s => ({proved: "Proved", certified: "Certified", conditional: "Conditional", open: "Open"}[s] || s);
   const statusBadge = s => `<span class="badge status-${esc(s)}">${esc(statusLabel(s))}</span>`;
@@ -92,7 +93,7 @@
       const n = byId[id];
       if (!n) return;
       selected = id;
-      if (updateHash) setHash("node", id);
+      if (updateHash) setHash("node-", id);
       const statement = declarations[n.statement_declaration];
       const before = incoming(id), after = outgoing(id);
       const links = [];
@@ -137,7 +138,7 @@
       elements.set(id, element);
       element.setAttribute("tabindex", "0"); element.setAttribute("role", "button");
       element.setAttribute("aria-label", `${byId[id].title}. ${statusLabel(byId[id].status)}`);
-      element.addEventListener("click", e => { e.stopPropagation(); if (!moved) inspect(id); });
+      element.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); if (!moved) inspect(id); });
       element.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inspect(id); focus(id); } });
     }
     for (const element of svg.querySelectorAll("g.edge")) {
@@ -146,7 +147,7 @@
       edgeElements.push({element, edge});
       element.setAttribute("tabindex", "0"); element.setAttribute("role", "button");
       element.setAttribute("aria-label", `Show the edge from ${byId[edge.source].title} to ${byId[edge.target].title}`);
-      element.addEventListener("click", e => { e.stopPropagation(); if (!moved) inspectEdge(edge); });
+      element.addEventListener("click", e => { e.preventDefault(); e.stopPropagation(); if (!moved) inspectEdge(edge); });
       element.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); inspectEdge(edge); } });
     }
     viewport.addEventListener("wheel", e => { e.preventDefault(); zoom(e.deltaY < 0 ? 1.14 : 1 / 1.14, point(e.clientX, e.clientY)); }, {passive: false});
@@ -176,7 +177,7 @@
       if (match) { inspect(match.id); focus(match.id); }
     });
     function fromHash() {
-      const id = hash().get("node");
+      const id = fragment("node-");
       inspect(byId[id] ? id : selected, false);
       if (byId[id]) focus(id);
     }
@@ -202,7 +203,7 @@
         ? `<pre class="statement-pre"><code>${esc(e.source)}</code></pre>`
         : `${e.doc ? `<p class="card-doc">${md(e.doc.trim())}</p>` : ""}<pre class="statement-pre"><code>${esc(e.signature)}</code></pre>`);
       if (e.sha256) parts.push(`<p class="card-file">Fingerprint ${esc(e.sha256)}</p>`);
-      if (usedIn[e.name]) parts.push(`<h3>${e.group === "review" ? "Reviewed for" : "Cited by"}</h3><ul class="dependency-list">${usedIn[e.name].map(n => `<li><a href="index.html#node=${encodeURIComponent(n.id)}">${esc(n.title)}</a></li>`).join("")}</ul>`);
+      if (usedIn[e.name]) parts.push(`<h3>${e.group === "review" ? "Reviewed for" : "Cited by"}</h3><ul class="dependency-list">${usedIn[e.name].map(n => `<li><a href="index.html#node-${encodeURIComponent(n.id)}">${esc(n.title)}</a></li>`).join("")}</ul>`);
       if (e.uses && e.uses.length) parts.push(`<h3>Uses (${e.uses.length})</h3>${declarationList(e.uses)}`);
       if (e.used_by && e.used_by.length) parts.push(`<h3>Used by (${e.used_by.length})</h3>${declarationList(e.used_by)}`);
       if (e.external && e.external.length) parts.push(`<details><summary>Library declarations used (${e.external.length})</summary><ul class="dependency-list">${e.external.map(x => `<li><code>${esc(x.name)}</code><span class="note">${esc(x.origin)}</span></li>`).join("")}</ul></details>`);
@@ -229,7 +230,7 @@
       });
     }
     function fromHash() {
-      selected = hash().get("decl");
+      selected = fragment("decl-");
       if (selected) {
         const e = items.find(i => i.name === selected);
         if (e) scope.value = scope.value === "all" || scope.value === e.group ? scope.value : "all";

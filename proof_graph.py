@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 import tempfile
 from urllib.parse import quote, urlsplit
@@ -193,13 +194,39 @@ def lake_packages(project, review):
     return sha256(raw), sorted(packages, key=lambda package: package["name"]), pinned, reviewed
 
 
-def lake_environment(project, lake):
+class Limits:
+    """Bounds on the Lake and Lean processes that a build starts."""
+
+    def __init__(self, jobs=None, memory_gib=None):
+        self.jobs, self.memory_gib = jobs, memory_gib
+
+    def environment(self, base=None):
+        env = dict(os.environ if base is None else base)
+        if self.jobs:
+            # Lake runs its jobs on Lean's worker pool, whose size this sets
+            env["LEAN_NUM_THREADS"] = str(self.jobs)
+        return env
+
+    def lean_arguments(self):
+        # elaboration threads, which otherwise default to one per core
+        return [f"-j{self.jobs}"] if self.jobs else []
+
+    def apply(self):
+        if self.memory_gib:
+            limit = int(self.memory_gib * 1024 ** 3)
+            resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+    def run(self, command, env=None, **kwargs):
+        return subprocess.run(command, env=self.environment(env), preexec_fn=self.apply, **kwargs)
+
+
+def lake_environment(project, lake, limits):
     """Return the environment in which Lake runs Lean for the project."""
-    output = subprocess.run([lake, "env", "env", "-0"], cwd=project, check=True, stdout=subprocess.PIPE).stdout
+    output = limits.run([lake, "env", "env", "-0"], cwd=project, check=True, stdout=subprocess.PIPE).stdout
     return dict(item.split("=", 1) for item in output.decode("utf-8").split("\0") if "=" in item)
 
 
-def compile_lean(config, project, lake, exporter, pinned, prebuilt=None):
+def compile_lean(config, project, lake, exporter, pinned, prebuilt, limits):
     modules = config["lean"]["modules"]
     nodes = [dict(id=node["id"], statement=node["statement"], witness=node.get("witness"),
                   formula=node.get("certificate", {}).get("formula")) for node in config["nodes"]]
@@ -214,13 +241,13 @@ def compile_lean(config, project, lake, exporter, pinned, prebuilt=None):
                                               encoding="utf-8")
         if prebuilt is None:
             env = dict(os.environ, PROOF_GRAPH_EXPORT_DIR=str(directory))
-            subprocess.run([lake, "env", "lean", str(export)], cwd=project, env=env, check=True)
+            limits.run([lake, "env", "lean", *limits.lean_arguments(), str(export)], cwd=project, env=env, check=True)
         else:
             # compiled modules in the prebuilt directory take precedence over Lake's build
-            env = lake_environment(project, lake)
+            env = lake_environment(project, lake, limits)
             env["LEAN_PATH"] = os.pathsep.join(filter(None, [str(prebuilt), env.get("LEAN_PATH")]))
             env["PROOF_GRAPH_EXPORT_DIR"] = str(directory)
-            subprocess.run(["lean", str(export)], cwd=project, env=env, check=True)
+            limits.run(["lean", *limits.lean_arguments(), str(export)], cwd=project, env=env, check=True)
         return json.loads((directory / "compiled.json").read_text(encoding="utf-8"))
 
 
@@ -722,20 +749,21 @@ def save(output, files, check):
             (staging / name).replace(output / name)
 
 
-def build_graph(manifest, lake="lake", prebuilt=None):
+def build_graph(manifest, lake="lake", prebuilt=None, limits=None):
     """Compile the project that a manifest describes, or read its prebuilt modules, and return its graph."""
+    limits = limits or Limits()
     config, manifest_hash = load_manifest(manifest)
     project = (manifest.parent / config["lean"].get("project", ".")).resolve()
     toolchain, version = toolchain_version(project)
     exporter = select_exporter(version)
     if prebuilt is None:
-        subprocess.run([lake, "build", *[f"+{module}" for module in config["lean"]["modules"]]],
-                       cwd=project, check=True)
+        limits.run([lake, "build", *[f"+{module}" for module in config["lean"]["modules"]]],
+                   cwd=project, check=True)
     elif not prebuilt.is_dir():
         raise ValueError(f"The prebuilt directory {prebuilt} does not exist")
     packages = lake_packages(project, config["lean"].get("review_packages", []))
     pinned, reviewed = packages[2], packages[3]
-    compiled = compile_lean(config, project, lake, exporter, pinned, prebuilt)
+    compiled = compile_lean(config, project, lake, exporter, pinned, prebuilt, limits)
     if compiled["lean_version"] != version:
         raise ValueError(f"lean-toolchain pins Lean {version}, but Lake ran Lean {compiled['lean_version']}")
     repository = config["lean"].get("repository")
@@ -757,11 +785,14 @@ def main():
     parser.add_argument("--lake", default="lake", help="Lake executable, if unavailable on PATH")
     parser.add_argument("--prebuilt", type=Path,
                         help="directory of compiled project modules to read instead of building with Lake")
+    parser.add_argument("--jobs", type=int, help="most Lean processes and threads to run at once")
+    parser.add_argument("--memory", type=float, metavar="GIB",
+                        help="address-space limit, in GiB, for each Lake and Lean process")
     args = parser.parse_args()
     try:
         lake = str(Path(args.lake).resolve()) if os.path.dirname(args.lake) else args.lake
         prebuilt = args.prebuilt.resolve() if args.prebuilt else None
-        graph = build_graph(args.manifest.resolve(), lake, prebuilt)
+        graph = build_graph(args.manifest.resolve(), lake, prebuilt, Limits(args.jobs, args.memory))
         save(args.output, artifacts(graph), args.check)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"proof-graph: {error}\n")
