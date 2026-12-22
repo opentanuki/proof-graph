@@ -101,9 +101,9 @@ that was rewritten.
 
 ## Replaying a graph
 
-The option `--check` replays a build and compares the four files it would
-write with those already in the output directory, byte for byte, without
-changing them:
+The option `--check` replays a build and compares the files it would write
+with those already in the output directory, byte for byte, without changing
+them:
 
 ```sh
 python3 proof_graph.py example/proof-graph.json --check
@@ -113,8 +113,8 @@ A replay that finds a missing or different file fails and names it. The JSON
 file depends only on the manifest and the certificate files it names, the
 project and its dependencies, the Lean version that `lean-toolchain` fixes, and
 this tool, while the drawing and the
-page also depend on the version of Graphviz, so a replay of all four files
-needs the Graphviz version that produced them.
+pages also depend on the version of Graphviz, so a replay of every file needs
+the Graphviz version that produced them.
 
 ## Lean versions
 

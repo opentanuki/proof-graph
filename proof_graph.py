@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from urllib.parse import quote, urlsplit
 
-from viewer import render_dot, render_html
+from viewer import render_dot, render_site
 
 
 ROOT = Path(__file__).resolve().parent
@@ -689,8 +689,12 @@ def artifacts(graph):
         "dependency_graph.json": json.dumps(graph, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         "dependency_graph.dot": dot,
         "dependency_graph.svg": svg,
-        "dependency_graph.html": render_html(graph, svg),
+        **render_site(graph, svg),
     }
+
+
+def as_bytes(contents):
+    return contents if isinstance(contents, bytes) else contents.encode("utf-8")
 
 
 def save(output, files, check):
@@ -698,7 +702,7 @@ def save(output, files, check):
         changed = []
         for name, contents in files.items():
             path = output / name
-            if not path.is_file() or path.read_bytes() != contents.encode("utf-8"):
+            if not path.is_file() or path.read_bytes() != as_bytes(contents):
                 changed.append(name)
         if changed:
             raise ValueError(f"Missing or stale artifacts in {output} ({', '.join(changed)})")
@@ -711,8 +715,10 @@ def save(output, files, check):
     with tempfile.TemporaryDirectory(prefix=".proof-graph-", dir=output) as temporary:
         staging = Path(temporary)
         for name, contents in files.items():
-            (staging / name).write_bytes(contents.encode("utf-8"))
+            (staging / name).parent.mkdir(parents=True, exist_ok=True)
+            (staging / name).write_bytes(as_bytes(contents))
         for name in files:
+            (output / name).parent.mkdir(parents=True, exist_ok=True)
             (staging / name).replace(output / name)
 
 

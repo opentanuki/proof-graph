@@ -356,22 +356,31 @@ runs.
 
 ## Reading a generated graph
 
-A build writes four files: `dependency_graph.json`, the complete graph that the
-website reads, `dependency_graph.dot` and `dependency_graph.svg`, the drawing in
-the format of Graphviz and as an image, and `dependency_graph.html`, a page
-that shows the drawing, every node, every declaration, and every cited lemma,
-and needs no network access.
+A build writes `dependency_graph.json`, the complete graph that the website
+reads, `dependency_graph.dot` and `dependency_graph.svg`, the drawing in the
+format of Graphviz and as an image, and two pages with their assets, which
+need no network access: `index.html`, the interactive graph, and
+`statements.html`, the statement catalog.
 
-In the drawing, arrows point from a prerequisite to the node that depends on
-it, with solid proof edges and dashed premise edges. Proved nodes are green,
-certified nodes are blue, conditional nodes are amber, and open nodes are gray
-with a dashed outline, and every node that is not proved also shows its status
-in its label. Selecting a node moves to its entry below the drawing, which
-shows the statement as written and as Lean elaborates it, its fingerprint, the
-nodes it rests on, its listed hypotheses, its witness or certificate, axioms,
-catalogue records, and sources, and the declarations to review and the lemmas
-that its proof cites, each linked to its entry in the lists of declarations and
-lemmas that follow the nodes.
+The graph page draws each statement as a box, with every prerequisite below the
+statements that depend on it, solid proof edges, and dashed premise edges.
+Proved nodes have a purple outline, certified nodes a blue one, conditional
+nodes an amber dashed one, and open nodes a gray dashed one, and every node that
+is not proved also shows its status in its label. The drawing can be dragged,
+zoomed, and searched, and it opens with the first node of the manifest
+selected. Selecting a node outlines the statements it uses in green and those
+that use it in blue, and shows in the panel beside the drawing its status, its
+catalogue records and sources, the statement as written and as Lean elaborates
+it, the nodes it rests on, its listed hypotheses, its certificate, the
+statements it uses and that use it, the declarations to review, and the lemmas
+that its proof cites, followed by its axioms and fingerprint. Selecting an edge
+shows the chain of compiled references behind it.
+
+The catalog lists the declarations to review and the cited lemmas, each with
+its source as written, a link to that source, its fingerprint, the statements
+that it serves, and the declarations it uses and is used by, and it can be
+searched and narrowed to either list. Every declaration named on the graph
+page links to its entry in the catalog.
 
 In the JSON file, each node repeats the fields of the manifest and adds what the
 build found:

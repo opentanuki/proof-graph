@@ -28,8 +28,8 @@ covered.
 The tool is a Python program that drives a Lean program, and the remaining
 directories hold its example, guides, and tests:
 
-- `proof_graph.py` builds and checks graphs, and `viewer.py` and `viewer.css`
-  render their pages.
+- `proof_graph.py` builds and checks graphs, and `viewer.py` renders their
+  pages from the script, stylesheet, and icon in `assets/`.
 - `lean/Export.lean` reads the statements, proofs, and declarations of a
   compiled Lean project, and `lean/versions.json` lists the Lean versions it
   has been tested with.
@@ -52,11 +52,11 @@ python3 proof_graph.py example/proof-graph.json
 python3 proof_graph.py example/proof-graph.json --check
 ```
 
-The graph is written to `build/proof-graph/`, where
-`dependency_graph.html` shows the drawing, each statement as it was written,
-and every declaration that a reviewer needs to read. Running the first command
-with `example/pigeonhole.json --output build/pigeonhole` builds the SAT
-example in the same way.
+The graph is written to `build/proof-graph/`, where `index.html` shows the
+interactive graph, with each statement as it was written in a panel beside it,
+and `statements.html` lists every declaration that a reviewer needs to read.
+Running the first command with `example/pigeonhole.json --output
+build/pigeonhole` builds the SAT example in the same way.
 
 ## Writing and checking graphs
 

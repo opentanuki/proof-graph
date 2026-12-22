@@ -1,263 +1,111 @@
-"""Render a review graph as a drawing and a self-contained page."""
+"""Render a proof graph as a drawing and a pair of self-contained pages."""
 
-from collections import defaultdict
-import hashlib
 from html import escape
 import json
 from pathlib import Path
 from textwrap import fill
-from urllib.parse import quote
 
 
-COLORS = {
-    "proved": ("#e8f4ed", "#44815e"),
-    "certified": ("#e6f0fa", "#2f6690"),
-    "conditional": ("#fff3d9", "#966919"),
-    "open": ("#f4f5f8", "#66758a"),
+ASSETS = Path(__file__).resolve().parent / "assets"
+# outline color, fill color, and line style of each status in the drawing
+STATUS_STYLES = {
+    "proved": ("#6f53a3", "#1c1329", "rounded,filled"),
+    "certified": ("#8fd0e8", "#14202a", "rounded,filled"),
+    "conditional": ("#e8bd6a", "#231b12", "rounded,filled,dashed"),
+    "open": ("#a49bb3", "#150e20", "rounded,filled,dashed"),
 }
-# origins whose declarations appear in the Mathlib documentation
-DOCUMENTED_ORIGINS = {"lean", "package:mathlib", "package:batteries"}
 
 
 def render_dot(graph):
     lines = [
         'digraph "proof_graph" {',
-        '  graph [rankdir=LR, bgcolor="transparent", nodesep=0.35, ranksep=0.65, pad=0.15]',
-        '  node [shape=box, fontname="sans-serif", margin="0.18,0.12"]',
-        '  edge [color="#526174", arrowsize=0.72]',
+        '  graph [rankdir=BT, bgcolor="transparent", pad="0.4", nodesep="0.3", ranksep="0.6"]',
+        '  node [shape=box, fontname="DejaVu Sans", fontsize=10, margin="0.14,0.11", fontcolor="#e6dcf7", penwidth=1.3]',
+        '  edge [color="#7d6a9e", arrowsize=0.6, penwidth=1.1]',
     ]
     for node in graph["nodes"]:
-        node_id = node["id"]
         status = node["status"]
-        label = fill(node["title"], width=29)
+        label = fill(node["title"], width=30)
         if status != "proved":
-            label += "\n" + status.capitalize()
-        background, border = COLORS[status]
-        attributes = {
-            "label": label,
-            "href": f"dependency_graph.html#node-{node_id}",
-            "tooltip": f"{node['title']} ({status})",
-            "style": "rounded,filled,dashed" if status == "open" else "rounded,filled",
-            "fillcolor": background,
-            "color": border,
-        }
+            label += f"\n[{status.upper()}]"
+        color, background, style = STATUS_STYLES[status]
+        attributes = {"label": label, "id": node["id"], "tooltip": node["title"],
+                      "color": color, "fillcolor": background, "style": style}
         attributes = ", ".join(f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in attributes.items())
-        lines.append(f'  "{node_id}" [{attributes}]')
-    for edge in graph["edges"]:
-        style = ' [style=dashed, color="#966919"]' if edge["kind"] == "premise" else ""
-        lines.append(f'  "{edge["source"]}" -> "{edge["target"]}"{style}')
+        lines.append(f'  {json.dumps(node["id"])} [{attributes}]')
+    for index, edge in enumerate(graph["edges"]):
+        style = ', style=dashed, color="#e8bd6a"' if edge["kind"] == "premise" else ""
+        lines.append(f'  {json.dumps(edge["source"])} -> {json.dumps(edge["target"])} [id="edge-{index}"{style}]')
     return "\n".join([*lines, "}", ""])
 
 
-def anchor(name):
-    return "decl-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
-
-
-def declaration_link(entries, name):
-    return f'<a href="#{anchor(name)}"><code>{escape(entries[name]["display_name"])}</code></a>'
-
-
-def source_location(entry):
-    location = escape(entry["module"] or "")
-    if entry["line"]:
-        location += f", line {entry['line']}"
-    if entry["url"]:
-        location = f'<a href="{escape(entry["url"])}">{location}</a>'
-    return f"<p><small>{location}</small></p>"
-
-
-def node_links(titles, ids):
-    return ", ".join(f'<a href="#node-{node_id}">{titles[node_id]}</a>' for node_id in ids)
-
-
-def link_list(entries, names):
-    return "<ul class=\"names\">" + "".join(f"<li>{declaration_link(entries, name)}</li>" for name in names) + "</ul>"
-
-
-def render_certificate(certificate):
-    dimacs = certificate["dimacs"]
-    parts = [
-        f'<p>Certificate in <code>{escape(certificate["format"])}</code> format for the formula '
-        f'<code>{escape(certificate["formula"])}</code></p>',
-        f'<p><small>CNF file <code>{escape(dimacs["path"])}</code>, {dimacs["variables"]} variables and '
-        f'{dimacs["clauses"]} clauses, SHA-256 <code>{escape(dimacs["sha256"])}</code></small></p>',
-    ]
-    if "proof" in certificate:
-        proof = certificate["proof"]
-        parts.append(f'<p><small>Proof file <code>{escape(proof["path"])}</code>, '
-                     f'SHA-256 <code>{escape(proof["sha256"])}</code></small></p>')
-    return parts
-
-
-def render_node(node, incoming, titles, entries, lemmas):
-    node_id = node["id"]
-    status = node["status"]
-    parts = [
-        f'<article id="node-{node_id}" class="statement">',
-        f'<header><h3>{escape(node["title"])}</h3><span class="status {status}">{status.capitalize()}</span></header>',
-        f'<p><code>{escape(node["statement"])}</code> <small>in <code>{escape(node["statement_module"])}</code></small></p>',
-    ]
-    entry = entries.get(node["statement_declaration"] or "")
-    if entry and entry["source"]:
-        parts.append(f'<pre>{escape(entry["source"])}</pre>')
-        parts.append(f'<details><summary>Statement as Lean elaborates it</summary>'
-                     f'<pre>{escape(node["statement_type"])}</pre></details>')
-    else:
-        parts.append(f'<pre>{escape(node["statement_type"])}</pre>')
-    parts.append(f'<p><small>Statement fingerprint <code>{escape(node["statement_sha256"])}</code></small></p>')
-    if node.get("open_premises"):
-        parts.append(f"<p>Conditional on the open statement nodes {node_links(titles, node['open_premises'])}</p>")
-    if node.get("certificates"):
-        parts.append(f"<p>Rests on the certificates of {node_links(titles, node['certificates'])}</p>")
-    if node["hypotheses"]:
-        names = ", ".join(f"<code>{escape(name)}</code>" for name in node["hypotheses"])
-        parts.append(f"<p>Ordinary hypotheses {names}</p>")
-    if node["witness"]:
-        parts.append(f'<p>Witness <code>{escape(node["witness"])}</code> '
-                     f'<small>in <code>{escape(node["witness_module"])}</code></small></p>')
-    if node["certificate"]:
-        parts.extend(render_certificate(node["certificate"]))
-    if node["axioms"]:
-        axioms = ", ".join(f"<code>{escape(axiom)}</code>" for axiom in node["axioms"])
-        parts.append(f"<p>Axioms {axioms}</p>")
-    if node["catalogue"]:
-        records = ", ".join(f"<code>{escape(record)}</code>" for record in node["catalogue"])
-        parts.append(f"<p>Open TANUKI records {records}</p>")
-    if node["sources"]:
-        parts.append("<ul aria-label=\"Sources\">")
-        for source in node["sources"]:
-            label = escape(source["label"])
-            if "url" in source:
-                label = f'<a href="{escape(source["url"])}">{label}</a>'
-            parts.append(f"<li>{label}</li>")
-        parts.append("</ul>")
-    if node["review_declarations"]:
-        parts.append(f'<details><summary>Declarations to review ({len(node["review_declarations"])})</summary>'
-                     f'{link_list(entries, node["review_declarations"])}</details>')
-    if node["lemmas"]:
-        parts.append(f'<details><summary>Lemmas cited in the proof ({len(node["lemmas"])})</summary>'
-                     f'{link_list(lemmas, node["lemmas"])}</details>')
-    if incoming:
-        parts.append("<h4>Dependencies</h4><ul>")
-        for edge in incoming:
-            link = f'<a href="#node-{edge["source"]}">{titles[edge["source"]]}</a>'
-            if edge["kind"] == "premise":
-                parts.append(f"<li>{link} <small>assumed in a hypothesis</small></li>")
-            else:
-                steps = "".join(f'<li><code>{escape(name)}</code></li>' for name in edge["path"])
-                parts.append(f"<li>{link}<details><summary>Compiled reference path</summary><ol>{steps}</ol></details></li>")
-        parts.append("</ul>")
-    return "\n".join([*parts, "</article>"])
-
-
-def render_external(external):
-    items = []
-    for item in external:
-        name = escape(item["name"])
-        if item["origin"] in DOCUMENTED_ORIGINS:
-            url = f'https://leanprover-community.github.io/mathlib4_docs/find/?pattern={quote(item["name"])}#doc'
-            items.append(f'<li><a href="{escape(url)}"><code>{name}</code></a></li>')
-        else:
-            items.append(f'<li><code>{name}</code> <small>from {escape(item["origin"])}</small></li>')
-    return f'<details><summary>Library declarations used ({len(external)})</summary><ul class="names">{"".join(items)}</ul></details>'
-
-
-def render_lemma(entry):
-    kind = "theorem (private)" if entry["private"] else "theorem"
-    text = entry["source"] or entry["signature"]
-    return "\n".join([
-        f'<article id="{anchor(entry["name"])}" class="declaration">',
-        f'<header><h3><code>{escape(entry["display_name"])}</code></h3><span class="kind">{kind}</span></header>',
-        source_location(entry),
-        f'<pre>{escape(text)}</pre>',
-        "</article>",
-    ])
-
-
-def render_declaration(entry, entries):
-    kind = escape(entry["kind"]) + (" (private)" if entry["private"] else "")
-    parts = [
-        f'<article id="{anchor(entry["name"])}" class="declaration">',
-        f'<header><h3><code>{escape(entry["display_name"])}</code></h3><span class="kind">{kind}</span></header>',
-        source_location(entry),
-    ]
-    if entry["source"]:
-        parts.append(f'<pre>{escape(entry["source"])}</pre>')
-    else:
-        if entry["doc"]:
-            parts.append(f'<p>{escape(entry["doc"].strip())}</p>')
-        parts.append(f'<pre>{escape(entry["signature"])}</pre>')
-    parts.append(f'<p><small>Fingerprint <code>{escape(entry["sha256"])}</code></small></p>')
-    if entry["uses"]:
-        parts.append(f'<p>Uses</p>{link_list(entries, entry["uses"])}')
-    if entry["used_by"]:
-        parts.append(f'<details><summary>Used by ({len(entry["used_by"])})</summary>'
-                     f'{link_list(entries, entry["used_by"])}</details>')
-    if entry["external"]:
-        parts.append(render_external(entry["external"]))
-    return "\n".join([*parts, "</article>"])
-
-
-def render_html(graph, svg):
-    titles = {node["id"]: escape(node["title"]) for node in graph["nodes"]}
-    entries = graph["declarations"]
-    lemmas = graph["lemmas"]
-    incoming = defaultdict(list)
-    for edge in graph["edges"]:
-        incoming[edge["target"]].append(edge)
-    statements = "\n".join(render_node(node, incoming[node["id"]], titles, entries, lemmas)
-                           for node in graph["nodes"])
-
-    def ordered(items):
-        return sorted(items.values(), key=lambda entry: (entry["module"] or "", entry["line"] or 0, entry["name"]))
-
-    reviewed = "\n".join(render_declaration(entry, entries) for entry in ordered(entries))
-    cited = "\n".join(render_lemma(entry) for entry in ordered(lemmas))
+def page(graph, kind, body):
+    """Wrap a page body in the Open TANUKI header, the proof navigation, and the footer."""
     title = escape(graph["title"])
-    lean_version = escape(graph["build"]["lean_version"])
-    styles = Path(__file__).with_name("viewer.css").read_text(encoding="utf-8")
-    diagram = svg[svg.index("<svg"):]
+    current = ' aria-current="page"'
+    navigation = "".join(
+        f'<a href="{target}"{current if kind == key else ""}>{label}</a>'
+        for key, target, label in (("graph", "index.html", "Dependency graph"),
+                                   ("catalog", "statements.html", "Statement catalog")))
+    name = "Dependency graph" if kind == "graph" else "Statement catalog"
+    lean = escape(graph["build"]["lean_version"])
     return f"""<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title}</title>
-  <style>{styles}</style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0712">
+<title>{name} · {title} | Open TANUKI</title>
+<link rel="icon" href="assets/opentanuki.png" type="image/png">
+<link rel="stylesheet" href="assets/style.css">
 </head>
-<body>
-  <main>
-    <header class="overview">
-      <h1>{title}</h1>
-      <p>{len(titles)} statement nodes · {len(entries)} declarations · Lean {lean_version}</p>
-      <nav aria-label="Sections and exports">
-        <a href="#nodes">Statement nodes</a>
-        <a href="#review">Declarations to review</a>
-        <a href="#lemmas">Cited lemmas</a>
-        <a href="dependency_graph.json">JSON</a>
-        <a href="dependency_graph.svg">SVG</a>
-      </nav>
-    </header>
-    <section aria-labelledby="graph-title">
-      <h2 id="graph-title">Dependency graph</h2>
-      <p>Arrows point from prerequisite to dependent. Dashed arrows mark statements assumed in hypotheses.</p>
-      <div class="diagram" role="region" aria-label="Proof graph" tabindex="0">{diagram}</div>
-    </section>
-    <section aria-labelledby="nodes">
-      <h2 id="nodes">Statement nodes</h2>
-      {statements}
-    </section>
-    <section aria-labelledby="review">
-      <h2 id="review">Declarations to review</h2>
-      <p>These declarations determine what the statements mean, so together they are everything that must be compared with the sources.</p>
-      {reviewed}
-    </section>
-    <section aria-labelledby="lemmas">
-      <h2 id="lemmas">Cited lemmas</h2>
-      <p>These are the statements of the lemmas that the proofs cite directly, shown to outline each proof. Lean has checked them, so they need no review.</p>
-      {cited}
-    </section>
-  </main>
+<body data-page="{kind}">
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header"><div class="brand"><img src="assets/opentanuki.png" alt="" width="52" height="52"><span class="brand-wordmark">Open TANUKI</span></div></header>
+<div class="proof-nav"><span class="proof-brand">Proof graph</span><nav aria-label="Proof graph pages">{navigation}</nav></div>
+{body}
+<footer class="proof-meta"><span>{title}</span><span>Lean {lean} · <a href="dependency_graph.json">Graph data</a></span></footer>
+<script src="assets/data.js"></script>
+<script src="assets/app.js"></script>
 </body>
 </html>
 """
+
+
+def graph_page(graph, svg):
+    title = escape(graph["title"])
+    return page(graph, "graph", f"""<main id="main" class="graph-page">
+<div class="graph-heading"><h1>{title}</h1><p>Prerequisite → dependent statement</p></div>
+<div class="graph-toolbar"><label class="search-field"><span aria-hidden="true">⌕</span><input id="graph-search" type="search" placeholder="Find a statement…" aria-label="Find a statement"></label><span id="graph-count" class="toolbar-count"></span><div class="zoom-controls" role="group" aria-label="Graph view"><button id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button><button id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button><button id="fit-graph">Fit graph</button><button id="focus-node">Focus selected</button></div></div>
+<div class="graph-workspace"><section id="graph-viewport" class="graph-viewport" aria-label="Interactive proof graph"><div class="graph-canvas">{svg[svg.index("<svg"):]}</div><div class="graph-legend"><span class="legend-selected"></span> Selected <span class="legend-uses"></span> Uses <span class="legend-used-by"></span> Used by <span class="legend-premise"></span> Assumed</div><div class="graph-instructions">Drag to pan · scroll to zoom · Tab to select a statement</div><div id="graph-message" class="graph-message" role="status" aria-live="polite"></div></section><aside id="graph-detail" class="graph-detail" aria-label="Selected statement"><p class="empty-state">Select a statement.</p></aside></div>
+<div class="graph-bottom"><span>Solid edges follow references in the compiled proofs, and dashed edges mark statements assumed in a hypothesis.</span><span><a href="dependency_graph.svg">SVG ↗</a><a href="dependency_graph.dot">DOT ↗</a><a href="dependency_graph.json">JSON ↗</a></span></div>
+<noscript><p>The interactive graph needs JavaScript. Use the <a href="dependency_graph.svg">drawing</a> and the <a href="dependency_graph.json">graph data</a> instead.</p></noscript>
+</main>""")
+
+
+def catalog_page(graph):
+    return page(graph, "catalog", """<main id="main" class="catalog-page">
+<div class="catalog-heading"><div><h1>Statement catalog</h1><p>The declarations to review are everything that the statements of this graph depend on, as written in the source. The cited lemmas are the lemmas that the proofs cite directly, shown without their proofs.</p></div><a href="dependency_graph.json">Graph JSON ↗</a></div>
+<div class="catalog-tools"><label class="search-field"><span aria-hidden="true">⌕</span><input id="catalog-search" type="search" placeholder="Search names, documentation, or statements…" aria-label="Search the catalog"></label><label><span class="sr-only">Catalog scope</span><select id="catalog-scope"><option value="review">Declarations to review</option><option value="lemma">Cited lemmas</option><option value="all">All declarations</option></select></label></div>
+<div class="catalog-summary"><span id="catalog-count" role="status" aria-live="polite"></span><button id="clear-filters" class="text-button">Clear filters</button></div>
+<div id="catalog-list"></div>
+<noscript><p>The catalog needs JavaScript. The <a href="dependency_graph.json">graph data</a> contains every declaration.</p></noscript>
+</main>""")
+
+
+def data_script(graph):
+    keys = ("title", "nodes", "edges", "declarations", "lemmas")
+    payload = json.dumps({key: graph[key] for key in keys}, ensure_ascii=False, sort_keys=True)
+    return "window.PROOF_GRAPH = " + payload.replace("</", "<\\/") + ";\n"
+
+
+def render_site(graph, svg):
+    """Return the pages and assets of the site, keyed by their paths."""
+    return {
+        "index.html": graph_page(graph, svg),
+        "statements.html": catalog_page(graph),
+        "assets/data.js": data_script(graph),
+        "assets/app.js": (ASSETS / "app.js").read_text(encoding="utf-8"),
+        "assets/style.css": (ASSETS / "style.css").read_text(encoding="utf-8"),
+        "assets/opentanuki.png": (ASSETS / "opentanuki.png").read_bytes(),
+    }
