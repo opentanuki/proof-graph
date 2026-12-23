@@ -130,6 +130,7 @@ select { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; f
 .badge.status-proved { color: var(--proved); }
 .badge.status-certified { color: var(--certified); border-color: rgba(143, 208, 232, 0.4); background: rgba(143, 208, 232, 0.10); }
 .badge.status-conditional { color: var(--conditional); border-color: rgba(224, 163, 107, 0.4); background: rgba(224, 163, 107, 0.10); }
+.badge.status-definition { color: #8cc9a6; border-color: rgba(111, 165, 138, 0.45); background: rgba(111, 165, 138, 0.10); }
 .badge.status-open { color: var(--open); border-style: dashed; }
 .source-links { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 11px; margin: 12px 0; }
 .status-note { font-size: 12px; line-height: 1.7; padding: 10px 12px; margin: 12px 0; border-left: 3px solid var(--conditional); background: rgba(232, 189, 106, 0.08); border-radius: 0 6px 6px 0; color: var(--ink); }

@@ -14,7 +14,7 @@
   const setHash = (prefix, value) => { try { history.replaceState(null, "", "#" + prefix + encodeURIComponent(value)); } catch (error) {} };
   const catalogLink = name => `statements.html#decl-${encodeURIComponent(name)}`;
   const entry = name => declarations[name] || lemmas[name];
-  const statusLabel = s => ({proved: "Proved", certified: "Certified", conditional: "Conditional", open: "Open"}[s] || s);
+  const statusLabel = s => ({proved: "Proved", certified: "Certified", conditional: "Conditional", open: "Open", definition: "Definition"}[s] || s);
   const statusBadge = s => `<span class="badge status-${esc(s)}">${esc(statusLabel(s))}</span>`;
 
   function declarationList(names) {
@@ -105,7 +105,7 @@
       if (n.open_premises && n.open_premises.length) notes += `<div class="status-note">Proved on the assumption of the open statements ${nodeInline(n.open_premises)}.</div>`;
       if (n.certificates && n.certificates.length) notes += `<div class="status-note certified">Proved from the SAT certificates of ${nodeInline(n.certificates)}.</div>`;
       const source = statement && statement.source
-        ? `<p class="detail-code-label">Statement · ${esc(statement.module)}${statement.line ? ":" + statement.line : ""}</p><pre class="statement-pre"><code>${esc(statement.source)}</code></pre><details><summary>Statement as Lean elaborates it</summary><pre class="statement-pre"><code>${esc(n.statement_type)}</code></pre></details>`
+        ? `<p class="detail-code-label">${n.kind === "definition" ? "Definition" : "Statement"} · ${esc(statement.module)}${statement.line ? ":" + statement.line : ""}</p><pre class="statement-pre"><code>${esc(statement.source)}</code></pre><details><summary>Statement as Lean elaborates it</summary><pre class="statement-pre"><code>${esc(n.statement_type)}</code></pre></details>`
         : `<p class="detail-code-label">Statement</p><pre class="statement-pre"><code>${esc(n.statement_type)}</code></pre>`;
       const witness = n.witness && n.witness !== n.statement ? `<p class="small">Proof <code>${esc(n.witness)}</code> in <code>${esc(n.witness_module)}</code></p>` : "";
       const edgeIndex = (s, t) => data.edges.findIndex(e => e.source === s && e.target === t);

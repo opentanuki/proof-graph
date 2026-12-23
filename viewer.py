@@ -22,8 +22,10 @@ STATUS_STYLES = {
     "certified": ("#8fd0e8", "#15283a", "rounded,filled"),
     "conditional": ("#e0a36b", "#2a2219", "rounded,filled,dashed"),
     "open": ("#8c99ab", "#141d2a", "rounded,filled,dashed"),
+    "definition": ("#6fa58a", "#14231c", "filled"),
 }
-STATUS_LABELS = {"proved": "Proved", "certified": "Certified", "conditional": "Conditional", "open": "Open"}
+STATUS_LABELS = {"proved": "Proved", "certified": "Certified", "conditional": "Conditional", "open": "Open",
+                 "definition": "Definition"}
 # rules that apply only when the page runs without JavaScript
 NO_SCRIPT_STYLE = (".js-only{display:none!important}.nojs-only{display:revert!important}"
                    ".graph-viewport{overflow:auto;cursor:auto}.graph-canvas{position:static}"
@@ -53,31 +55,79 @@ def implied_edges(graph):
             if edge["kind"] != "premise" and reaches(edge["source"], edge["target"], skip=edge["target"])}
 
 
-def render_dot(graph, rankdir="BT"):
-    """The graph in the DOT language, drawn from prerequisites to dependent statements in the direction rankdir."""
+def render_dot(graph):
+    """The graph in the DOT language, drawn from prerequisites at the bottom to the results they prove at the top.
+    A wide graph stays readable in three ways: the results that nothing else uses are spread over three rows, the
+    statements without any edge are stacked in columns of three, and in a large graph every level of more than
+    fifteen statements is spread over four rows and the statements without prerequisites are stacked in columns of
+    six, with the definitions placed near the statements that use them rather than in one bottom row."""
     hidden = implied_edges(graph)
+    drawn = [(index, edge) for index, edge in enumerate(graph["edges"]) if index not in hidden]
+    sources, targets = {e["source"] for _, e in drawn}, {e["target"] for _, e in drawn}
+    statements = [n for n in graph["nodes"] if n.get("kind") != "definition"]
+    definitions = [n["id"] for n in graph["nodes"] if n.get("kind") == "definition"]
+    results = [n["id"] for n in statements if n["id"] in targets and n["id"] not in sources]
+    rise = {node_id: 1 + k % 3 for k, node_id in enumerate(results)} if len(results) > 6 else {}
+    alone = [n["id"] for n in statements if n["id"] not in sources and n["id"] not in targets]
+    starts = [n["id"] for n in graph["nodes"] if n["id"] not in targets]
+    large = len(starts) > 12
+    if large:
+        # the level of a statement is the length of the longest drawn path that ends at it
+        before = defaultdict(list)
+        for _, e in drawn:
+            before[e["target"]].append(e["source"])
+        level = {}
+
+        def depth(node_id):
+            stack = [node_id]
+            while stack:
+                top = stack[-1]
+                pending = [p for p in before[top] if p not in level]
+                if pending:
+                    stack.extend(pending)
+                    continue
+                stack.pop()
+                level[top] = 1 + max((level[p] for p in before[top]), default=-1)
+            return level[node_id]
+
+        rows = defaultdict(list)
+        for n in graph["nodes"]:
+            rows[depth(n["id"])].append(n["id"])
+        for members in rows.values():
+            if len(members) > 15:
+                for k, node_id in enumerate(members):
+                    rise[node_id] = max(rise.get(node_id, 1), 1 + k % 4)
     lines = [
         'digraph "proof_graph" {',
-        f'  graph [rankdir={rankdir}, bgcolor="transparent", pad="0.4", nodesep="0.3", ranksep="0.6"]',
+        '  graph [rankdir=BT, bgcolor="transparent", pad="0.4", nodesep="0.3", ranksep="0.6"]',
         '  node [shape=box, fontname="DejaVu Sans", fontsize=10, margin="0.14,0.11", fontcolor="#e3eaf4", penwidth=1.3]',
         '  edge [color="#5b6f8c", arrowsize=0.6, penwidth=1.1]',
     ]
     for node in graph["nodes"]:
         status = node["status"]
-        label = fill(node["title"], width=30)
-        if status != "proved":
+        label = fill(node["title"], width=22)
+        if status not in ("proved", "definition"):
             label += f"\n[{status.upper()}]"
         color, background, style = STATUS_STYLES[status]
         attributes = {"label": label, "id": node["id"], "href": f"#node-{node['id']}", "tooltip": node["title"],
                       "color": color, "fillcolor": background, "style": style}
         attributes = ", ".join(f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in attributes.items())
         lines.append(f'  {json.dumps(node["id"])} [{attributes}]')
-    for index, edge in enumerate(graph["edges"]):
-        if index in hidden:
-            continue
-        style = ', style=dashed, color="#e0a36b"' if edge["kind"] == "premise" else ""
+    for index, edge in drawn:
+        style = {"premise": ', style=dashed, color="#e0a36b"',
+                 "definition": ', style=dotted, color="#6fa58a80", penwidth=0.9, arrowsize=0.45'}.get(edge["kind"], "")
+        if rise.get(edge["target"], 1) > 1:
+            style += f', minlen={rise[edge["target"]]}'
         lines.append(f'  {json.dumps(edge["source"])} -> {json.dumps(edge["target"])} '
                      f'[id="edge-{index}", href="#path-{index}"{style}]')
+    # the definitions that use no other listed definition form the bottom row of a small graph
+    base = [d for d in definitions if not any(e["target"] == d for _, e in drawn)]
+    if base and not large:
+        lines.append("  { rank=min; " + "; ".join(json.dumps(d) for d in base) + " }")
+    stacked, height = (starts, 6) if large else (alone, 3)
+    for start in range(0, len(stacked), height):
+        column = stacked[start:start + height]
+        lines += [f'  {json.dumps(a)} -> {json.dumps(b)} [style=invis]' for a, b in zip(column, column[1:])]
     return "\n".join([*lines, "}", ""])
 
 
@@ -136,7 +186,8 @@ def node_panel(graph, node, titles, incoming, outgoing, default):
                      f'{", ".join(node_link(titles, c) for c in node["certificates"])}.</div>')
     if statement and statement["source"]:
         location = escape(statement["module"] or "") + (f":{statement['line']}" if statement["line"] else "")
-        text = (f'<p class="detail-code-label">Statement · {location}</p>'
+        heading = "Definition" if node.get("kind") == "definition" else "Statement"
+        text = (f'<p class="detail-code-label">{heading} · {location}</p>'
                 f'<pre class="statement-pre"><code>{escape(statement["source"])}</code></pre>'
                 f'<details><summary>Statement as Lean elaborates it</summary>'
                 f'<pre class="statement-pre"><code>{escape(node["statement_type"])}</code></pre></details>')
@@ -264,7 +315,7 @@ def graph_page(graph, svg):
 <div class="graph-heading"><h1>{title}</h1><p>Prerequisite → dependent statement</p></div>
 <div class="graph-toolbar"><label class="search-field js-only"><span aria-hidden="true">⌕</span><input id="graph-search" type="search" placeholder="Find a statement…" aria-label="Find a statement"></label><span id="graph-count" class="toolbar-count">{count}</span><div class="zoom-controls js-only" role="group" aria-label="Graph view"><button id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button><button id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button><button id="fit-graph">Fit graph</button><button id="focus-node">Focus selected</button></div></div>
 <div class="graph-workspace"><section id="graph-viewport" class="graph-viewport" aria-label="Interactive proof graph"><div class="graph-canvas">{svg[svg.index("<svg"):]}</div><div class="graph-legend"><span class="legend-selected"></span> Selected <span class="legend-uses"></span> Uses <span class="legend-used-by"></span> Used by <span class="legend-premise"></span> Assumed</div><div class="graph-instructions"><span class="js-only">Drag to pan · scroll to zoom · Tab to select a statement</span><span class="nojs-only">Scroll to move around · select a statement or an edge</span></div><div id="graph-message" class="graph-message" role="status" aria-live="polite"></div></section><aside id="graph-detail" class="graph-detail" aria-label="Selected statement">{panels}</aside></div>
-<div class="graph-bottom"><span>Solid edges follow references in the compiled proofs, and dashed edges mark statements assumed in a hypothesis. A reference that a longer path already implies is not drawn, and each statement's panel lists all of its references.</span><span><a href="dependency_graph.svg">SVG ↗</a><a href="dependency_graph.dot">DOT ↗</a><a href="dependency_graph.json">JSON ↗</a></span></div>
+<div class="graph-bottom"><span>Solid edges follow references in the compiled proofs, dashed edges mark statements assumed in a hypothesis, and dotted edges lead from a definition to the statements that use it. A reference that a longer path already implies is not drawn, and each statement's panel lists all of its references.</span><span><a href="dependency_graph.svg">SVG ↗</a><a href="dependency_graph.dot">DOT ↗</a><a href="dependency_graph.json">JSON ↗</a></span></div>
 </main>""", style=selection_style(graph, incoming, outgoing))
 
 
@@ -363,13 +414,16 @@ def statements_in_words(graph):
     rendered = iter(json.loads(run.stdout))
     result = {}
     titles = {node["id"]: node["title"] for node in graph["nodes"]}
+    kinds = {node["id"]: node.get("kind") for node in graph["nodes"]}
     for node_id, text in texts.items():
         parts, last = [], 0
         for m in INLINE_MATH.finditer(text):
             parts += [escape(text[last:m.start()]), next(rendered)]
             last = m.end()
         parts.append(escape(text[last:]))
-        result[node_id] = f'<p class="informal">{word_label(titles[node_id])} {"".join(parts)}</p>'
+        label = (f"<strong>Definition</strong> ({escape(titles[node_id])})." if kinds[node_id] == "definition"
+                 else word_label(titles[node_id]))
+        result[node_id] = f'<p class="informal">{label} {"".join(parts)}</p>'
     return result
 
 

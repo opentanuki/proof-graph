@@ -115,7 +115,7 @@ def validate_node(node, index):
 def load_manifest(path):
     raw = path.read_bytes()
     config = json.loads(raw, object_pairs_hook=unique_object)
-    fields(config, "manifest", ("schema_version", "title", "lean", "nodes"))
+    fields(config, "manifest", ("schema_version", "title", "lean", "nodes"), ("definitions",))
     if type(config["schema_version"]) is not int or config["schema_version"] != 1:
         raise ValueError("schema_version must be 1")
     text_field(config, "title")
@@ -142,6 +142,22 @@ def load_manifest(path):
         names = [node[key] for node in nodes if node.get(key) is not None]
         if len(set(names)) != len(names):
             raise ValueError(f"Each statement node must have a unique {key}")
+    definitions = config.get("definitions", [])
+    if not isinstance(definitions, list):
+        raise ValueError("definitions must be an array")
+    for index, definition in enumerate(definitions):
+        where = f"definitions[{index}]"
+        fields(definition, where, ("id", "title", "declaration"), ("informal",))
+        if not SLUG.fullmatch(text_field(definition, "id")):
+            raise ValueError(f"{where}.id must be a lowercase slug")
+        text_field(definition, "title")
+        text_field(definition, "declaration")
+        if "informal" in definition:
+            text_field(definition, "informal")
+    ids = [node["id"] for node in nodes] + [definition["id"] for definition in definitions]
+    declarations = [definition["declaration"] for definition in definitions]
+    if len(set(ids)) != len(ids) or len(set(declarations)) != len(declarations):
+        raise ValueError("Statement nodes and definitions must have unique identifiers and declarations")
     return config, sha256(raw)
 
 
@@ -624,6 +640,58 @@ def check_hypotheses(node, record, statements):
         raise ValueError(f"{node['id']} lists hypotheses {', '.join(unused)} that its statement does not assume")
 
 
+def definition_layer(config, nodes, entries):
+    """The definitions that the manifest lists, drawn below the statements so that a reviewer sees what each
+    statement is about, with an edge from a definition to every statement that uses it, directly or through named
+    propositions and definitions that the manifest does not list."""
+    listed = {definition["declaration"]: definition for definition in config.get("definitions", [])}
+    for name in listed:
+        if name not in entries:
+            raise ValueError(f"The definition {name} is not among the declarations that the statements use")
+    layer = []
+    for definition in config.get("definitions", []):
+        entry = entries[definition["declaration"]]
+        layer.append({
+            "id": definition["id"], "kind": "definition", "title": definition["title"],
+            "informal": definition.get("informal"), "status": "definition",
+            "statement": definition["declaration"], "statement_type": entry["signature"],
+            "statement_module": entry["module"], "statement_sha256": entry.get("sha256"),
+            "statement_declaration": definition["declaration"], "review_declarations": [],
+            "witness": None, "witness_type": None, "witness_module": None, "certificate": None,
+            "lemmas": [], "axioms": [], "premises": [], "hypotheses": [], "sources": [], "catalogue": [],
+            "open_premises": [], "certificates": [],
+        })
+    edges = []
+    # a listed definition that uses another listed definition is drawn above it, so that most of the edges from
+    # the definitions to the statements are implied and left out of the drawing
+    for definition in config.get("definitions", []):
+        stack, seen, found = list(entries[definition["declaration"]].get("uses", [])), set(), set()
+        while stack:
+            name = stack.pop()
+            if name in seen or name not in entries:
+                continue
+            seen.add(name)
+            if name in listed and name != definition["declaration"]:
+                found.add(listed[name]["id"])
+                continue
+            stack.extend(entries[name].get("uses", []))
+        edges += [dict(source=used, target=definition["id"], kind="definition") for used in sorted(found)]
+    for node in nodes:
+        start = node["statement_declaration"]
+        stack, seen, found = [start], set(), set()
+        while stack:
+            name = stack.pop()
+            if name is None or name in seen or name not in entries:
+                continue
+            seen.add(name)
+            if name in listed and name != start:
+                found.add(listed[name]["id"])
+                continue
+            stack.extend(entries[name].get("uses", []))
+        edges += [dict(source=definition, target=node["id"], kind="definition") for definition in sorted(found)]
+    return layer, edges
+
+
 def make_graph(config, compiled, build, pins, base, links):
     allowed = set(build["allowed_axioms"])
     metadata = {record["id"]: record for record in compiled["nodes"]}
@@ -654,6 +722,8 @@ def make_graph(config, compiled, build, pins, base, links):
 
     nodes = []
     premise_edges = []
+    # every node whose hypotheses do not match its statement is reported at once, so that one build lists them all
+    problems = []
     for spec in config["nodes"]:
         node_id = spec["id"]
         record = metadata[node_id]
@@ -661,7 +731,11 @@ def make_graph(config, compiled, build, pins, base, links):
         unexpected = sorted(set(axioms) - allowed)
         if unexpected:
             raise ValueError(f"{node_id} uses disallowed axioms {', '.join(unexpected)}")
-        check_hypotheses(spec, record, statements)
+        try:
+            check_hypotheses(spec, record, statements)
+        except ValueError as error:
+            problems.append(str(error))
+            continue
         premises = sorted({statements[name] for name in record["hypothesis_references"]
                            if name in statements} - {node_id})
         premise_edges.extend(dict(source=premise, target=node_id, kind="premise") for premise in premises)
@@ -688,6 +762,8 @@ def make_graph(config, compiled, build, pins, base, links):
             "catalogue": spec.get("catalogue", []),
         })
 
+    if problems:
+        raise ValueError("\n".join(problems))
     resting = rests_on(nodes)
     for node in nodes:
         if node["certificate"] is not None:
@@ -700,6 +776,9 @@ def make_graph(config, compiled, build, pins, base, links):
                               else "certified" if node["certificates"] else "proved")
 
     edges, evidence = proof_edges(nodes, references)
+    definitions, definition_edges = definition_layer(config, nodes, entries)
+    nodes = nodes + definitions
+    edges = edges + definition_edges
     return {
         "schema_version": 1,
         "title": config["title"],
@@ -717,13 +796,8 @@ def draw(dot):
 
 
 def artifacts(graph):
-    # a graph drawn from bottom to top that comes out much wider than tall is drawn from left to right instead
     dot = render_dot(graph)
     svg = draw(dot)
-    box = re.search(r'viewBox="[\d.]+ [\d.]+ ([\d.]+) ([\d.]+)"', svg)
-    if box and float(box[1]) > 2 * float(box[2]):
-        dot = render_dot(graph, rankdir="LR")
-        svg = draw(dot)
     return {
         "dependency_graph.json": json.dumps(graph, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         "dependency_graph.dot": dot,
