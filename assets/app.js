@@ -111,7 +111,7 @@
       const edgeIndex = (s, t) => data.edges.findIndex(e => e.source === s && e.target === t);
       panel.innerHTML = `<h2>${esc(n.title)}</h2><p class="lean-name">${esc(n.statement)}</p>
         <div class="badges">${statusBadge(n.status)}${n.catalogue.map(c => `<span class="badge">${esc(c)}</span>`).join("")}</div>
-        <div class="source-links">${links.join("")}</div>${notes}${source}${witness}
+        <div class="source-links">${links.join("")}</div>${notes}${n.informal_html || ""}${source}${witness}
         ${n.certificate ? certificate(n.certificate) : ""}
         ${n.hypotheses.length ? `<h3>Ordinary hypotheses (${n.hypotheses.length})</h3><ul class="dependency-list">${n.hypotheses.map(h => `<li><code>${esc(h)}</code></li>`).join("")}</ul>` : ""}
         ${before.length ? `<h3>Uses (${before.length})</h3><ul class="dependency-list">${before.map(s => `<li><button data-node="${esc(s)}">${esc(byId[s].title)}</button>${data.edges[edgeIndex(s, id)].kind === "premise" ? '<span class="note">assumed in a hypothesis</span>' : ` <button class="small" data-edge="${edgeIndex(s, id)}">path</button>`}</li>`).join("")}</ul>` : ""}

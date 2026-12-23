@@ -135,6 +135,9 @@ select { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; f
 .status-note { font-size: 12px; line-height: 1.7; padding: 10px 12px; margin: 12px 0; border-left: 3px solid var(--conditional); background: rgba(232, 189, 106, 0.08); border-radius: 0 6px 6px 0; color: var(--ink); }
 .status-note.certified { border-color: var(--certified); background: rgba(143, 208, 232, 0.08); }
 .status-note button { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; }
+.informal { margin: 14px 0; font: 14px/1.65 var(--serif); color: var(--ink); }
+.informal strong { color: var(--heading); font-weight: 600; }
+.informal math { font-size: 1.05em; }
 .detail-code-label { font: 10px var(--mono); color: var(--muted); margin: 18px 0 5px; }
 .statement-pre {
   margin: 0; padding: 12px 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas);

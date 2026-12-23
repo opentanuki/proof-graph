@@ -83,11 +83,13 @@ def validate_certificate(certificate, where):
 def validate_node(node, index):
     where = f"nodes[{index}]"
     fields(node, where, ("id", "title", "statement"),
-           ("witness", "certificate", "sources", "catalogue", "hypotheses"))
+           ("witness", "certificate", "sources", "catalogue", "hypotheses", "informal"))
     if not SLUG.fullmatch(text_field(node, "id")):
         raise ValueError(f"{where}.id must be a lowercase slug")
     text_field(node, "title")
     text_field(node, "statement")
+    if "informal" in node:
+        text_field(node, "informal")
     if node.get("witness") is not None:
         text_field(node, "witness")
     if "certificate" in node:
@@ -667,6 +669,7 @@ def make_graph(config, compiled, build, pins, base, links):
         nodes.append({
             "id": node_id,
             "title": spec["title"],
+            "informal": spec.get("informal"),
             "statement": record["statement"],
             "statement_type": record["statement_type"],
             "statement_module": record["statement_module"],
@@ -709,9 +712,18 @@ def make_graph(config, compiled, build, pins, base, links):
     }
 
 
+def draw(dot):
+    return subprocess.run(["dot", "-Tsvg"], input=dot, encoding="utf-8", stdout=subprocess.PIPE, check=True).stdout
+
+
 def artifacts(graph):
+    # a graph drawn from bottom to top that comes out much wider than tall is drawn from left to right instead
     dot = render_dot(graph)
-    svg = subprocess.run(["dot", "-Tsvg"], input=dot, encoding="utf-8", stdout=subprocess.PIPE, check=True).stdout
+    svg = draw(dot)
+    box = re.search(r'viewBox="[\d.]+ [\d.]+ ([\d.]+) ([\d.]+)"', svg)
+    if box and float(box[1]) > 2 * float(box[2]):
+        dot = render_dot(graph, rankdir="LR")
+        svg = draw(dot)
     return {
         "dependency_graph.json": json.dumps(graph, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
         "dependency_graph.dot": dot,

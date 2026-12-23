@@ -9,6 +9,8 @@ from collections import defaultdict
 from html import escape
 import json
 from pathlib import Path
+import re
+import subprocess
 from textwrap import fill
 from urllib.parse import quote
 
@@ -28,10 +30,35 @@ NO_SCRIPT_STYLE = (".js-only{display:none!important}.nojs-only{display:revert!im
                    ".graph-canvas>svg{width:auto;height:auto}")
 
 
-def render_dot(graph):
+def implied_edges(graph):
+    """The indices of the reference edges that a longer path of reference edges already implies, which the drawing
+    leaves out; every statement's panel still lists all of its references."""
+    targets = defaultdict(set)
+    for edge in graph["edges"]:
+        if edge["kind"] != "premise":
+            targets[edge["source"]].add(edge["target"])
+
+    def reaches(start, goal, skip):
+        stack, seen = [t for t in targets[start] if t != skip], set()
+        while stack:
+            node = stack.pop()
+            if node == goal:
+                return True
+            if node not in seen:
+                seen.add(node)
+                stack.extend(targets[node])
+        return False
+
+    return {index for index, edge in enumerate(graph["edges"])
+            if edge["kind"] != "premise" and reaches(edge["source"], edge["target"], skip=edge["target"])}
+
+
+def render_dot(graph, rankdir="BT"):
+    """The graph in the DOT language, drawn from prerequisites to dependent statements in the direction rankdir."""
+    hidden = implied_edges(graph)
     lines = [
         'digraph "proof_graph" {',
-        '  graph [rankdir=BT, bgcolor="transparent", pad="0.4", nodesep="0.3", ranksep="0.6"]',
+        f'  graph [rankdir={rankdir}, bgcolor="transparent", pad="0.4", nodesep="0.3", ranksep="0.6"]',
         '  node [shape=box, fontname="DejaVu Sans", fontsize=10, margin="0.14,0.11", fontcolor="#e3eaf4", penwidth=1.3]',
         '  edge [color="#5b6f8c", arrowsize=0.6, penwidth=1.1]',
     ]
@@ -46,6 +73,8 @@ def render_dot(graph):
         attributes = ", ".join(f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in attributes.items())
         lines.append(f'  {json.dumps(node["id"])} [{attributes}]')
     for index, edge in enumerate(graph["edges"]):
+        if index in hidden:
+            continue
         style = ', style=dashed, color="#e0a36b"' if edge["kind"] == "premise" else ""
         lines.append(f'  {json.dumps(edge["source"])} -> {json.dumps(edge["target"])} '
                      f'[id="edge-{index}", href="#path-{index}"{style}]')
@@ -119,7 +148,7 @@ def node_panel(graph, node, titles, incoming, outgoing, default):
         f'<h2>{titles[node_id]}</h2><p class="lean-name">{escape(node["statement"])}</p>',
         f'<div class="badges"><span class="badge status-{node["status"]}">{STATUS_LABELS[node["status"]]}</span>'
         + "".join(f'<span class="badge">{escape(c)}</span>' for c in node["catalogue"]) + "</div>",
-        f'<div class="source-links">{"".join(links)}</div>', *notes, text,
+        f'<div class="source-links">{"".join(links)}</div>', *notes, node.get("informal_html") or "", text,
     ]
     if node["witness"] and node["witness"] != node["statement"]:
         parts.append(f'<p class="small">Proof <code>{escape(node["witness"])}</code> in '
@@ -235,7 +264,7 @@ def graph_page(graph, svg):
 <div class="graph-heading"><h1>{title}</h1><p>Prerequisite → dependent statement</p></div>
 <div class="graph-toolbar"><label class="search-field js-only"><span aria-hidden="true">⌕</span><input id="graph-search" type="search" placeholder="Find a statement…" aria-label="Find a statement"></label><span id="graph-count" class="toolbar-count">{count}</span><div class="zoom-controls js-only" role="group" aria-label="Graph view"><button id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button><button id="zoom-in" title="Zoom in" aria-label="Zoom in">+</button><button id="fit-graph">Fit graph</button><button id="focus-node">Focus selected</button></div></div>
 <div class="graph-workspace"><section id="graph-viewport" class="graph-viewport" aria-label="Interactive proof graph"><div class="graph-canvas">{svg[svg.index("<svg"):]}</div><div class="graph-legend"><span class="legend-selected"></span> Selected <span class="legend-uses"></span> Uses <span class="legend-used-by"></span> Used by <span class="legend-premise"></span> Assumed</div><div class="graph-instructions"><span class="js-only">Drag to pan · scroll to zoom · Tab to select a statement</span><span class="nojs-only">Scroll to move around · select a statement or an edge</span></div><div id="graph-message" class="graph-message" role="status" aria-live="polite"></div></section><aside id="graph-detail" class="graph-detail" aria-label="Selected statement">{panels}</aside></div>
-<div class="graph-bottom"><span>Solid edges follow references in the compiled proofs, and dashed edges mark statements assumed in a hypothesis.</span><span><a href="dependency_graph.svg">SVG ↗</a><a href="dependency_graph.dot">DOT ↗</a><a href="dependency_graph.json">JSON ↗</a></span></div>
+<div class="graph-bottom"><span>Solid edges follow references in the compiled proofs, and dashed edges mark statements assumed in a hypothesis. A reference that a longer path already implies is not drawn, and each statement's panel lists all of its references.</span><span><a href="dependency_graph.svg">SVG ↗</a><a href="dependency_graph.dot">DOT ↗</a><a href="dependency_graph.json">JSON ↗</a></span></div>
 </main>""", style=selection_style(graph, incoming, outgoing))
 
 
@@ -307,8 +336,47 @@ def data_script(graph):
     return "window.PROOF_GRAPH = " + payload.replace("</", "<\\/") + ";\n"
 
 
+KATEX = Path(__file__).resolve().parent / "katex.cjs"
+INLINE_MATH = re.compile(r"\$([^$]+)\$")
+NUMBERED = re.compile(r"^(Theorem|Lemma|Proposition|Corollary|Definition|Remark)\s+([^:]+?)(?::\s*(.+))?$")
+
+
+def word_label(title):
+    """The label that opens a statement in words: the number and name of a numbered result, such as Lemma A.7
+    (Transport of the base case), and otherwise Theorem followed by the title."""
+    m = NUMBERED.match(title)
+    if m:
+        return f"<strong>{escape(m[1] + ' ' + m[2])}</strong>" + (f" ({escape(m[3])})" if m[3] else "") + "."
+    return f"<strong>Theorem</strong> ({escape(title)})."
+
+
+def statements_in_words(graph):
+    """The statement in words of each node that has one, as HTML, with its formulas typeset as MathML by KaTeX in
+    one run."""
+    texts = {node["id"]: " ".join(node["informal"].split()) for node in graph["nodes"] if node.get("informal")}
+    if not texts:
+        return {}
+    formulas = [{"tex": m[1].strip(), "display": False} for text in texts.values() for m in INLINE_MATH.finditer(text)]
+    run = subprocess.run(["node", str(KATEX)], input=json.dumps(formulas), capture_output=True, text=True)
+    if run.returncode:
+        raise SystemExit(run.stderr or "KaTeX failed; run npm install in the proof-graph directory")
+    rendered = iter(json.loads(run.stdout))
+    result = {}
+    titles = {node["id"]: node["title"] for node in graph["nodes"]}
+    for node_id, text in texts.items():
+        parts, last = [], 0
+        for m in INLINE_MATH.finditer(text):
+            parts += [escape(text[last:m.start()]), next(rendered)]
+            last = m.end()
+        parts.append(escape(text[last:]))
+        result[node_id] = f'<p class="informal">{word_label(titles[node_id])} {"".join(parts)}</p>'
+    return result
+
+
 def render_site(graph, svg):
     """Return the pages and assets of the site, keyed by their paths."""
+    words = statements_in_words(graph)
+    graph = dict(graph, nodes=[dict(node, informal_html=words.get(node["id"])) for node in graph["nodes"]])
     return {
         "index.html": graph_page(graph, svg),
         "statements.html": catalog_page(graph),

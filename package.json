@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Build-time dependency of the proof graph viewer: KaTeX converts the formulas in the statements in words to MathML.",
+  "devDependencies": {
+    "katex": "0.16.11"
+  }
+}

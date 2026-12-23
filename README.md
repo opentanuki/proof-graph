@@ -43,7 +43,9 @@ directories hold its example, guides, and tests:
 The tool needs Python 3, [Graphviz](https://graphviz.org/) for drawing the
 graph, and Lean with Lake, its build tool, which are best installed through
 [elan](https://github.com/leanprover/elan) so that each project gets the Lean
-version it names. From the repository root, the following commands build the
+version it names. A graph whose nodes give statements in words also needs
+Node.js, with KaTeX installed by `npm install`, to typeset their formulas. From
+the repository root, the following commands build the
 quaternion example's graph and then rebuild it to check that the result is the
 same:
 

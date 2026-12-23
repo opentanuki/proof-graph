@@ -125,6 +125,7 @@ Each statement node has the following fields:
 |---|---|
 | `id` | Permanent identifier of the node within the graph, a lowercase slug such as `left-zero`. |
 | `title` | Short name of the statement for display. |
+| `informal` | The statement in words, one sentence or two of the form "Let … Then …", with formulas in `$…$`. The viewer typesets the formulas with KaTeX and shows the sentence above the Lean statement, so that a reader can follow the graph without reading Lean; it must say what the Lean statement says, with every hypothesis. |
 | `statement` | Fully qualified Lean name of the statement. |
 | `witness` | Fully qualified Lean name of the witness, omitted for a theorem statement, which is its own witness, and omitted or `null` for a node without one. |
 | `certificate` | SAT certificate behind the statement, as described in [Results certified by SAT solvers](#results-certified-by-sat-solvers), given in place of a witness. |
