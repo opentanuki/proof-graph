@@ -296,6 +296,30 @@ quaternion example, the witness of `zero-products` cites a private lemma that
 uses the witnesses of `left-zero` and `right-zero`, so that lemma is the node's
 one lemma and both proof edges pass through it.
 
+## Definitions
+
+A manifest may list, under `definitions`, the definitions that its statements
+are about: the objects, the measures, and the constructions that a reader must
+understand to read the statements. Each entry has an `id`, a `title`, the
+`declaration` that it names, which must be among the declarations that the
+statements use, and an `informal` sentence that defines it exactly. The viewer
+draws the definitions as square boxes and prints "Definition" and the title in
+front of the sentence, where a statement node has "Theorem" and its title.
+
+A dotted arrow leads from a definition to each statement that uses it, whether
+directly or through named propositions and definitions that the manifest does
+not list, and from a listed definition to each listed definition that uses it.
+A dotted arrow means that a statement is about the definition, not that its
+proof uses it, so it does not change the status of any node. The definitions
+that use no other listed definition form the bottom row of a small graph, and
+in a large graph each sits near the statements that use it.
+
+To keep the drawing readable, an arrow that a longer path of drawn arrows
+already implies is left out of the picture, though the graph data and every
+statement's panel keep it. A graph is drawn from its prerequisites at the bottom
+to its results at the top. When many results sit on one level, they are spread
+over three rows, and in a large graph every crowded level is spread over four.
+
 ## Declarations
 
 The declarations of a graph are the definitions, structures, and theorems that
