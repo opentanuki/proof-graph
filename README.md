@@ -1,74 +1,57 @@
-# Open TANUKI Proof Graphs
+# Open TANUKI Proof Graph Tool
 
-[Open TANUKI](https://opentanuki.com/) is a catalogue of what is known about
-the theoretical complexity and practical efficiency of computing multilinear
-and polynomial maps, and many of its results are proved in
-[Lean](https://lean-lang.org/), a proof assistant, sometimes together with a
-SAT solver. A proof graph makes such a proof reviewable by people: it shows the
-formal statements behind a set of results, every definition that their meaning
-depends on, and the statements of the lemmas that their proofs pass through,
-without the proofs themselves, and draws an arrow from each statement to the
-statements whose proofs or hypotheses use it. This repository holds the tool
-that builds these graphs from a Lean project and a manifest naming the
-statements to show, writing each graph as JSON for the website and as a page
-that can be browsed offline.
+This repository holds the proof graph tool of Open TANUKI, an open database for
+algebraic complexity theory and arithmetic algorithms. Many results of Open
+TANUKI are proved in [Lean](https://lean-lang.org/), sometimes together with a
+SAT solver, and a proof graph makes such a proof reviewable by people. It shows
+the formal statements behind a set of results, every definition that their
+meaning depends on, and the lemmas that their proofs pass through, with an arrow
+from each statement to the statements whose proofs or hypotheses use it.
 
-A graph separates the two kinds of checking that a formal proof needs. Lean,
-or a SAT proof checker, checks that each proof establishes its statement, which
-the catalogue's verification records replay, while people check that each
-statement says what the source claims, which is the review that the graph is
-built for. It therefore states what each proof rests on, so that a statement
-proved only under an unproved assumption or a SAT certificate says so, and it
-gives every statement and definition a fingerprint that changes whenever its
-meaning can change, so that each review stays attached to exactly what it
-covered.
+For the full picture of Open TANUKI, see the [main
+repository](https://github.com/opentanuki/opentanuki), the
+[database](https://github.com/opentanuki/database), and the
+[API](https://github.com/opentanuki/api). The published graphs are in
+[proof-graphs](https://github.com/opentanuki/proof-graphs).
 
-## Repository layout
+## Overview
 
-The tool is a Python program that drives a Lean program, and the remaining
-directories hold its example, guides, and tests:
+A graph separates the two kinds of checking that a formal proof needs. Lean, or
+a SAT proof checker, checks that each proof establishes its statement, while
+people check that each statement says what the source claims, and the graph is
+built for that review. It marks every statement that rests on an unproved
+assumption or a SAT certificate, and it gives every statement and definition a
+fingerprint that changes whenever its meaning can change, so each review stays
+attached to exactly what it covered.
 
-- `proof_graph.py` builds and checks graphs, and `viewer.py` renders their
-  pages from the script, stylesheet, and icon in `assets/`.
-- `lean/Export.lean` reads the statements, proofs, and declarations of a
-  compiled Lean project, and `lean/versions.json` lists the Lean versions it
-  has been tested with.
-- `example/` is a small Lean project with two manifests, one for statements
-  about quaternions and one for a result certified by a SAT solver, which the
-  guides use as their worked examples.
-- `docs/` holds the guides, and `tests/` holds the test suite.
-
-## Building a first graph
-
-The tool needs Python 3, [Graphviz](https://graphviz.org/) for drawing the
-graph, and Lean with Lake, its build tool, which are best installed through
-[elan](https://github.com/leanprover/elan) so that each project gets the Lean
-version it names. A graph whose nodes give statements in words also needs
-Node.js, with KaTeX installed by `npm install`, to typeset their formulas. From
-the repository root, the following commands build the
-quaternion example's graph and then rebuild it to check that the result is the
-same:
+The tool needs Python 3, [Graphviz](https://graphviz.org/), and Lean with Lake,
+which [elan](https://github.com/leanprover/elan) installs in the version that
+each project names. A graph whose statements are also written in words needs
+Node.js, with KaTeX installed by `npm install`. From the repository root, these
+commands build the graph of the example and rebuild it to check that the result
+is the same:
 
 ```sh
 python3 proof_graph.py example/proof-graph.json
 python3 proof_graph.py example/proof-graph.json --check
 ```
 
-The graph is written to `build/proof-graph/`, where `index.html` shows the
-interactive graph, with each statement as it was written in a panel beside it,
-and `statements.html` lists every declaration that a reviewer needs to read.
-Running the first command with `example/pigeonhole.json --output
-build/pigeonhole` builds the SAT example in the same way.
+The graph is written to `build/proof-graph/`, where `index.html` shows it.
+[Writing proof graphs](docs/graphs.md) explains how a manifest describes a graph
+and how the tool decides what each statement rests on, and [Checking proof
+graphs](docs/checking.md) explains what a build checks and records.
 
-## Writing and checking graphs
+## Repository layout
 
-New contributors should start with [Writing proof graphs](docs/graphs.md),
-which explains how statements and proofs are organized in a Lean project, how
-the manifest describes them, how SAT certificates enter a graph, and how the
-tool decides what each statement rests on and which declarations need review,
-with the examples as running illustrations. [Checking proof
-graphs](docs/checking.md) then explains what a build checks and records, how to
-replay a graph, which Lean versions are supported, and how to run the tests.
+- `proof_graph.py` builds and checks graphs, and `viewer.py` renders their pages
+  from the script, the stylesheet, and the icon in `assets/`.
+- `lean/Export.lean` reads the statements, proofs, and declarations of a
+  compiled Lean project, and `lean/versions.json` lists the Lean versions it has
+  been tested with.
+- `example/` is a small Lean project with two manifests, one for statements
+  about quaternions and one for a result certified by a SAT solver, which the
+  guides use as their worked examples.
+- `docs/` holds the guides, and `tests/` holds the test suite.
 
 ## Licensing
 
