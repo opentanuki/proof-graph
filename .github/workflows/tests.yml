@@ -1,0 +1,66 @@
+name: Tool tests
+
+# The unit tests of the proof graph tool, including the builds of the example Lean project, which needs Lean
+# (installed by elan at the version of example/lean-toolchain), Graphviz, and KaTeX. The tests run only when a file
+# they read changes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "proof_graph.py"
+      - "viewer.py"
+      - "katex.cjs"
+      - "package.json"
+      - "assets/**"
+      - "lean/**"
+      - "example/**"
+      - "tests/**"
+      - ".github/workflows/tests.yml"
+  pull_request:
+    paths:
+      - "proof_graph.py"
+      - "viewer.py"
+      - "katex.cjs"
+      - "package.json"
+      - "assets/**"
+      - "lean/**"
+      - "example/**"
+      - "tests/**"
+      - ".github/workflows/tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    name: Unit and example tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Install KaTeX and Graphviz
+        run: |
+          npm install --no-audit --no-fund
+          sudo apt-get update
+          sudo apt-get install -y graphviz
+      - name: Install Lean
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Install the example's toolchain
+        working-directory: example
+        run: lake --version
+      - run: python -m unittest discover -s tests -v
